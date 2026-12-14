@@ -54,6 +54,18 @@ class CameraCore(private val context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val captureExecutor = Executors.newSingleThreadExecutor()
 
+    // Serialises still captures with session (re)binds. Verified follow-up:
+    // captures issued mid-rebind were silently dropped on lisa (2026-12-14);
+    // they now queue FIFO and drain once bound/idle (see CaptureQueue).
+    private val captureQueue = CaptureQueue<PendingCapture>()
+
+    private data class PendingCapture(
+        val file: File,
+        val watermarkLines: List<String>,
+        val portraitBlur: Boolean,
+        val onDone: (File?) -> Unit,
+    )
+
     val isRecording: Boolean get() = recording != null
 
     /** Bind (or rebind) a session. Main-thread only (CameraX requirement). */
@@ -64,15 +76,41 @@ class CameraCore(private val context: Context) {
         onReady: () -> Unit = {},
         onError: (Throwable) -> Unit = {},
     ) {
+        synchronized(captureQueue) { captureQueue.onBindingStarted() }
         val future = ProcessCameraProvider.getInstance(context)
         ContextCompat.getMainExecutor(context).execute {
             runCatching { future.get() }
                 .onSuccess { prov ->
                     runCatching { bindSession(prov, lifecycleOwner, previewView, config) }
-                        .onSuccess { onReady() }
-                        .onFailure { Log.e(TAG, "bind failed", it); onError(it) }
+                        .onSuccess {
+                            synchronized(captureQueue) { captureQueue.onBindingFinished() }
+                            onReady()
+                            drainCaptureQueue()
+                        }
+                        .onFailure {
+                            Log.e(TAG, "bind failed", it)
+                            synchronized(captureQueue) { captureQueue.onBindingFinished() }
+                            onError(it)
+                            drainCaptureQueue()
+                        }
                 }
-                .onFailure { Log.e(TAG, "provider failed", it); onError(it) }
+                .onFailure {
+                    Log.e(TAG, "provider failed", it)
+                    synchronized(captureQueue) { captureQueue.onBindingFinished() }
+                    onError(it)
+                    drainCaptureQueue()
+                }
+        }
+    }
+
+    /** Execute the next queued capture on the main thread, if idle. */
+    private fun drainCaptureQueue() {
+        mainHandler.post {
+            val next = synchronized(captureQueue) { captureQueue.pollNextToExecute() }
+                ?: return@post
+            synchronized(captureQueue) { captureQueue.onCaptureStarted() }
+            Log.i(TAG, "draining queued capture -> ${next.file.name}")
+            executeTake(next)
         }
     }
 
@@ -83,7 +121,7 @@ class CameraCore(private val context: Context) {
         config: CoreConfig,
     ) {
                     provider = prov
-                    unbindAll()
+                    unbindAll(clearQueue = false)
                     val facingSelector = CameraSelector.Builder()
                         .requireLensFacing(
                             if (config.facingBack) CameraSelector.LENS_FACING_BACK
@@ -118,7 +156,8 @@ class CameraCore(private val context: Context) {
 
                     val imageBuilder = ImageCapture.Builder()
                         .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-                    applyResolution(imageBuilder, config.jpegWidth, config.jpegHeight)
+                    val clamped = clampedStillSize(config)
+                    applyResolution(imageBuilder, clamped?.first, clamped?.second)
                     applyInterop(imageBuilder, config)
                     val capture = imageBuilder.build()
                     imageCapture = capture
@@ -140,14 +179,44 @@ class CameraCore(private val context: Context) {
                     Log.i(TAG, "bound mode=${config.mode} eisMode=${config.videoStabilizationMode}")
     }
 
-    fun unbindAll() {
+    fun unbindAll(clearQueue: Boolean = true) {
         stopTimelapse()
         stopRecording()
         provider?.unbindAll()
         camera = null
         imageCapture = null
         videoCapture = null
+        if (clearQueue) {
+            val drained = synchronized(captureQueue) { captureQueue.clear() }
+            if (drained.isNotEmpty()) {
+                Log.w(TAG, "unbindAll dropped ${drained.size} queued capture(s)")
+                mainHandler.post { drained.forEach { it.onDone(null) } }
+            }
+        }
     }
+
+    /**
+     * Clamp the requested still size to the active camera's advertised JPEG
+     * sizes (picker honesty; see StillSizeSelector). Returns the request
+     * unchanged when no advertised list is available.
+     */
+    private fun clampedStillSize(config: CoreConfig): Pair<Int, Int>? {
+        val w = config.jpegWidth ?: return null
+        val h = config.jpegHeight ?: return null
+        val advertised = advertisedJpegSizes(config.cameraId) ?: return w to h
+        return StillSizeSelector.clamp(w, h, advertised) ?: (w to h)
+    }
+
+    private fun advertisedJpegSizes(cameraId: String?): List<Pair<Int, Int>>? = runCatching {
+        val manager = context.getSystemService(Context.CAMERA_SERVICE)
+            as android.hardware.camera2.CameraManager
+        val id = cameraId ?: manager.cameraIdList.firstOrNull() ?: return null
+        val map = manager.getCameraCharacteristics(id)
+            .get(android.hardware.camera2.CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            ?: return null
+        map.getOutputSizes(android.graphics.ImageFormat.JPEG)
+            ?.map { it.width to it.height }
+    }.getOrNull()
 
     fun setTorch(on: Boolean) {
         camera?.cameraControl?.enableTorch(on)
@@ -157,30 +226,81 @@ class CameraCore(private val context: Context) {
         camera?.cameraControl?.setZoomRatio(ratio)
     }
 
-    /** Take one still to [file]; applies watermark/portrait post when requested. */
+    /**
+     * Take one still to [file]; applies watermark/portrait post when requested.
+     *
+     * Requests issued while a (re)bind is in flight or another capture is
+     * running are queued FIFO and executed once idle (see [CaptureQueue]);
+     * past [CaptureQueue.DEFAULT_MAX_PENDING] queued requests the call is
+     * rejected immediately via `onDone(null)` (camera busy) instead of being
+     * dropped silently.
+     */
     fun takePhoto(
         file: File,
         watermarkLines: List<String> = emptyList(),
         portraitBlur: Boolean = false,
         onDone: (File?) -> Unit,
     ) {
-        val capture = imageCapture ?: run { onDone(null); return }
+        val request = PendingCapture(file, watermarkLines, portraitBlur, onDone)
+        val decision = synchronized(captureQueue) {
+            val d = captureQueue.decide()
+            when (d) {
+                CaptureDecision.EXECUTE -> {
+                    captureQueue.onCaptureStarted()
+                    d
+                }
+                CaptureDecision.QUEUE -> {
+                    captureQueue.enqueue(request)
+                    Log.i(TAG, "capture queued (binding/capture in flight): ${file.name}")
+                    d
+                }
+                CaptureDecision.REJECT_BUSY -> d
+            }
+        }
+        when (decision) {
+            CaptureDecision.EXECUTE -> executeTake(request)
+            CaptureDecision.QUEUE -> Unit // drained by bind/capture completion
+            CaptureDecision.REJECT_BUSY -> {
+                Log.w(TAG, "capture rejected (queue full): ${file.name}")
+                mainHandler.post { onDone(null) }
+            }
+        }
+    }
+
+    private fun executeTake(request: PendingCapture) {
+        val file = request.file
+        val capture = imageCapture
+        if (capture == null) {
+            synchronized(captureQueue) { captureQueue.onCaptureFinished() }
+            Log.w(TAG, "capture executed with no bound ImageCapture: ${file.name}")
+            mainHandler.post { request.onDone(null) }
+            drainCaptureQueue()
+            return
+        }
         val options = ImageCapture.OutputFileOptions.Builder(file).build()
         capture.takePicture(
             options,
             captureExecutor,
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                    if (watermarkLines.isNotEmpty()) {
-                        PostProcess.burnWatermark(file, watermarkLines)
+                    if (request.watermarkLines.isNotEmpty()) {
+                        PostProcess.burnWatermark(file, request.watermarkLines)
                     }
-                    if (portraitBlur) PostProcess.portraitBlur(file)
-                    mainHandler.post { onDone(file) }
+                    if (request.portraitBlur) PostProcess.portraitBlur(file)
+                    mainHandler.post {
+                        synchronized(captureQueue) { captureQueue.onCaptureFinished() }
+                        request.onDone(file)
+                        drainCaptureQueue()
+                    }
                 }
 
                 override fun onError(exception: ImageCaptureException) {
                     Log.e(TAG, "takePicture failed", exception)
-                    mainHandler.post { onDone(null) }
+                    mainHandler.post {
+                        synchronized(captureQueue) { captureQueue.onCaptureFinished() }
+                        request.onDone(null)
+                        drainCaptureQueue()
+                    }
                 }
             },
         )
