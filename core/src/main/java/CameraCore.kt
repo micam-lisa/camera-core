@@ -305,8 +305,24 @@ class CameraCore(private val context: Context) {
         }
     }
 
+    @Volatile private var captureGeneration = 0L
+
     private fun executeTake(request: PendingCapture) {
         val file = request.file
+        val generation = synchronized(captureQueue) { ++captureGeneration }
+        // Watchdog: a HAL capture that never calls back (observed on lisa
+        // after rebind storms) must not wedge the queue forever.
+        mainHandler.postDelayed({
+            val stuck = synchronized(captureQueue) {
+                captureQueue.captureInFlight && captureGeneration == generation
+            }
+            if (stuck) {
+                Log.e(TAG, "capture watchdog fired (no callback in ${CAPTURE_WATCHDOG_MS}ms): ${file.name}")
+                synchronized(captureQueue) { captureQueue.finishCapture() }
+                request.onDone(null)
+                drainCaptureQueue()
+            }
+        }, CAPTURE_WATCHDOG_MS)
         val capture = imageCapture
         if (capture == null) {
             synchronized(captureQueue) { captureQueue.finishCapture() }
@@ -329,6 +345,7 @@ class CameraCore(private val context: Context) {
                     }
                     if (request.portraitBlur) PostProcess.portraitBlur(file)
                     mainHandler.post {
+                        if (captureGeneration != generation) return@post
                         synchronized(captureQueue) { captureQueue.finishCapture() }
                         request.onDone(file)
                         drainCaptureQueue()
@@ -338,6 +355,7 @@ class CameraCore(private val context: Context) {
                 override fun onError(exception: ImageCaptureException) {
                     Log.e(TAG, "takePicture failed", exception)
                     mainHandler.post {
+                        if (captureGeneration != generation) return@post
                         synchronized(captureQueue) { captureQueue.finishCapture() }
                         if (isRetryable(exception) && request.attempts < MAX_CAPTURE_RETRIES) {
                             // Session still OPENING after a rebind (observed on
@@ -559,5 +577,6 @@ class CameraCore(private val context: Context) {
         const val TAG = "CameraCore"
         const val MAX_CAPTURE_RETRIES = 3
         const val RETRY_DELAY_MS = 400L
+        const val CAPTURE_WATCHDOG_MS = 6000L
     }
 }
