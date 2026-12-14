@@ -61,6 +61,16 @@ class CaptureQueue<T>(private val maxPending: Int = DEFAULT_MAX_PENDING) {
         return pollNextToExecute()
     }
 
+    /** Flag-only binding finish — caller drains via [pollNextToExecute]. */
+    fun finishBinding() {
+        binding = false
+    }
+
+    /** Flag-only capture finish — caller drains via [pollNextToExecute]. */
+    fun finishCapture() {
+        captureInFlight = false
+    }
+
     fun onCaptureStarted() {
         captureInFlight = true
     }

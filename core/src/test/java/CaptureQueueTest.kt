@@ -58,6 +58,24 @@ class CaptureQueueTest {
     }
 
     @Test
+    fun finishThenPoll_doesNotDiscardQueuedItem() {
+        // Regression (found on-device 2026-12-14): CameraCore previously called
+        // onBindingFinished()/onCaptureFinished() (which poll internally) and
+        // discarded the returned item before draining — losing one capture
+        // per completion. The flag-only finishers + explicit poll must not.
+        val q = CaptureQueue<String>()
+        q.onBindingStarted()
+        q.enqueue("still-queued")
+        q.finishBinding()
+        assertEquals("still-queued", q.pollNextToExecute())
+        // Capture-completion path, same pattern:
+        q.enqueue("still-2")
+        q.onCaptureStarted()
+        q.finishCapture()
+        assertEquals("still-2", q.pollNextToExecute())
+    }
+
+    @Test
     fun clear_drainsAllInOrder() {
         val q = CaptureQueue<Int>()
         q.enqueue(1); q.enqueue(2)

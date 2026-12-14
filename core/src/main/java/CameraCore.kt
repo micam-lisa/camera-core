@@ -84,20 +84,20 @@ class CameraCore(private val context: Context) {
                 .onSuccess { prov ->
                     runCatching { bindSession(prov, lifecycleOwner, previewView, config) }
                         .onSuccess {
-                            synchronized(captureQueue) { captureQueue.onBindingFinished() }
+                            synchronized(captureQueue) { captureQueue.finishBinding() }
                             onReady()
                             drainCaptureQueue()
                         }
                         .onFailure {
                             Log.e(TAG, "bind failed", it)
-                            synchronized(captureQueue) { captureQueue.onBindingFinished() }
+                            synchronized(captureQueue) { captureQueue.finishBinding() }
                             onError(it)
                             drainCaptureQueue()
                         }
                 }
                 .onFailure {
                     Log.e(TAG, "provider failed", it)
-                    synchronized(captureQueue) { captureQueue.onBindingFinished() }
+                    synchronized(captureQueue) { captureQueue.finishBinding() }
                     onError(it)
                     drainCaptureQueue()
                 }
@@ -273,7 +273,7 @@ class CameraCore(private val context: Context) {
         val file = request.file
         val capture = imageCapture
         if (capture == null) {
-            synchronized(captureQueue) { captureQueue.onCaptureFinished() }
+            synchronized(captureQueue) { captureQueue.finishCapture() }
             Log.w(TAG, "capture executed with no bound ImageCapture: ${file.name}")
             mainHandler.post { request.onDone(null) }
             drainCaptureQueue()
@@ -293,7 +293,7 @@ class CameraCore(private val context: Context) {
                     }
                     if (request.portraitBlur) PostProcess.portraitBlur(file)
                     mainHandler.post {
-                        synchronized(captureQueue) { captureQueue.onCaptureFinished() }
+                        synchronized(captureQueue) { captureQueue.finishCapture() }
                         request.onDone(file)
                         drainCaptureQueue()
                     }
@@ -302,7 +302,7 @@ class CameraCore(private val context: Context) {
                 override fun onError(exception: ImageCaptureException) {
                     Log.e(TAG, "takePicture failed", exception)
                     mainHandler.post {
-                        synchronized(captureQueue) { captureQueue.onCaptureFinished() }
+                        synchronized(captureQueue) { captureQueue.finishCapture() }
                         request.onDone(null)
                         drainCaptureQueue()
                     }
