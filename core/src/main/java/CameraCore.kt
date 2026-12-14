@@ -289,7 +289,10 @@ class CameraCore(private val context: Context) {
                 ),
             )
             .setAspectRatioStrategy(
-                AspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY),
+                AspectRatioStrategy(
+                    AspectRatioStrategy.ASPECT_RATIO_4_3,
+                    AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY,
+                ),
             )
             .build()
     }
@@ -302,7 +305,7 @@ class CameraCore(private val context: Context) {
         applyToExtender(Camera2Interop.Extender(builder), config)
     }
 
-    private fun applyInterop(builder: VideoCapture.Builder, config: CoreConfig) {
+    private fun applyInterop(builder: VideoCapture.Builder<Recorder>, config: CoreConfig) {
         applyToExtender(Camera2Interop.Extender(builder), config)
     }
 
