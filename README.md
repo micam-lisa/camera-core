@@ -31,7 +31,12 @@ Build standalone:
 ```
 
 Consumed by [`camera-ui`](https://github.com/micam-lisa/camera-ui) via Gradle
-composite build. See [`docs`](https://github.com/micam-lisa/docs).
+composite build. See [`docs`](https://github.com/micam-lisa/docs) and
+[`docs/app-layer-gaps.md`](docs/app-layer-gaps.md) (App-Layer rows vs.
+`PostProcess` implementation status).
+
+> HAL is proprietary Qualcomm/Xiaomi (CamX + chi-cdk); this library is an
+> app-layer capture pipeline over Camera2/CameraX, not a HAL.
 
 ## License
 
