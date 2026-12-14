@@ -68,22 +68,47 @@ class CameraCore(private val context: Context) {
         ContextCompat.getMainExecutor(context).execute {
             runCatching { future.get() }
                 .onSuccess { prov ->
+                    runCatching { bindSession(prov, lifecycleOwner, previewView, config) }
+                        .onSuccess { onReady() }
+                        .onFailure { Log.e(TAG, "bind failed", it); onError(it) }
+                }
+                .onFailure { Log.e(TAG, "provider failed", it); onError(it) }
+        }
+    }
+
+    private fun bindSession(
+        prov: ProcessCameraProvider,
+        lifecycleOwner: LifecycleOwner,
+        previewView: PreviewView,
+        config: CoreConfig,
+    ) {
                     provider = prov
                     unbindAll()
-                    val selector = config.cameraId?.let { id ->
-                        CameraSelector.Builder()
-                            .addCameraFilter { infos ->
-                                infos.filter { info ->
-                                    (info as? Camera2CameraInfo)?.cameraId == id
-                                }
-                            }
-                            .build()
-                    } ?: CameraSelector.Builder()
+                    val facingSelector = CameraSelector.Builder()
                         .requireLensFacing(
                             if (config.facingBack) CameraSelector.LENS_FACING_BACK
                             else CameraSelector.LENS_FACING_FRONT,
                         )
                         .build()
+                    // Resolve the requested Camera2 id against the cameras
+                    // CameraX can actually see; fall back to facing when the
+                    // HAL exposes fewer ids to CameraX than to CameraManager
+                    // (observed on lisa: CameraManager lists 0..7, CameraX
+                    // logical cameras are a subset).
+                    val selector = config.cameraId?.let { id ->
+                        val match = prov.availableCameraInfos.filter { info ->
+                            runCatching { Camera2CameraInfo.from(info).cameraId }
+                                .getOrNull() == id
+                        }
+                        if (match.isNotEmpty()) {
+                            CameraSelector.Builder()
+                                .addCameraFilter { match }
+                                .build()
+                        } else {
+                            Log.w(TAG, "cameraId=$id not visible to CameraX; facing fallback")
+                            facingSelector
+                        }
+                    } ?: facingSelector
 
                     val previewBuilder = Preview.Builder()
                     applyResolution(previewBuilder, config.jpegWidth, config.jpegHeight)
@@ -113,10 +138,6 @@ class CameraCore(private val context: Context) {
                     )
                     camera?.cameraControl?.enableTorch(config.torchOn)
                     Log.i(TAG, "bound mode=${config.mode} eisMode=${config.videoStabilizationMode}")
-                    onReady()
-                }
-                .onFailure { Log.e(TAG, "bind failed", it); onError(it) }
-        }
     }
 
     fun unbindAll() {
