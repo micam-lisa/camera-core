@@ -3,6 +3,7 @@ name: Build camera-core
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 jobs:
   build:
