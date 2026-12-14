@@ -6,7 +6,7 @@ compared against `camera-core` (`PostProcess`, capture pipeline).
 | # | App-Layer feature | Implemented? | Where / gap |
 |---|---|---|---|
 | 8 | Documents (edge detect/correct) | ❌ Not implemented | Stock uses APK-bundled `libDocumentProcess.so` (proprietary). No edge-detection/correction code in `camera-core`; capture-only. Gap: needs an app-layer CV implementation (no HAL dependency). |
-| 13 | Filters / colour styles | ❌ Not implemented | Stock renderengine/LUTs are app-side, but no LUT/filter code exists in `camera-core` (JPEGs are unfiltered). Gap: LUT application in `PostProcess` would close it. |
+| 13 | Filters / colour styles | ✅ Yes | `ColorFilters` (Mono/Sepia/Vivid/Cool/Warm pure pixel math) + `PostProcess.applyColorFilter` + UI cycle button; unit-tested, CI-built. Stock LUTs themselves proprietary — clean-room equivalents. |
 | 14 | Watermark | ✅ Yes | `PostProcess.burnWatermark` (Canvas text burn-in, tested on device with timestamp lines). |
 | 15 | Voice shutter | ✅ Yes (UI) | `camera-ui` SpeechRecognizer keyword trigger; `camera-core` capture path is recognizer-agnostic. |
 | 16 | Timed burst | ✅ Yes | `CameraCore.takeBurst` (sequential `takePhoto`, queue-safe across rebinds). |
@@ -15,8 +15,8 @@ compared against `camera-core` (`PostProcess`, capture pipeline).
 | 25 | Time-lapse | ✅ Yes | `CameraCore.startTimelapse` (interval stills to MediaStore). |
 | 34 | Vlog / short-video filters + editor | ❌ Not implemented | ijkplayer filter/editor surface; no editor in `camera-core`. Gap: editor is a separate product surface (app-layer). |
 
-**Summary:** 4 of 9 App-Layer rows implemented (14, 15, 16, 25). Open gaps:
-Documents correction (8), Filters/LUT (13), Barcode (18), Vlog editor (34) —
+**Summary:** 5 of 9 App-Layer rows implemented (13, 14, 15, 16, 25). Open gaps:
+Documents correction (8, partial via native-ports `DocumentEnhance`), Barcode (18), Vlog editor (34) —
 all implementable at the app layer without HAL access; Hand-gesture (17) is
 blocked on proprietary ArcSoft libs. No HAL-Private feature is implemented or
 claimed here.
