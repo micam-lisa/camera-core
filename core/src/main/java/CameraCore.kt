@@ -43,6 +43,7 @@ import java.util.concurrent.Executors
  * Deliberately device-agnostic: lens-role → cameraId mapping lives in
  * `device-lisa-config`, EIS negotiation in `eis-engine`.
  */
+@androidx.annotation.OptIn(androidx.camera.camera2.interop.ExperimentalCamera2Interop::class)
 class CameraCore(private val context: Context) {
 
     private var provider: ProcessCameraProvider? = null
