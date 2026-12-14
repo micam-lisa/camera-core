@@ -38,6 +38,18 @@ object PostProcess {
         }.onFailure { Log.w(TAG, "color filter failed: ${it.message}") }.getOrDefault(false)
     }
 
+    /** Document scan enhancement in place (grayscale/contrast/binary). */
+    fun applyDocumentEnhance(jpeg: File, threshold: Int? = null): Boolean = runCatching {
+        val bmp = BitmapFactory.decodeFile(jpeg.absolutePath) ?: return false
+        val pixels = IntArray(bmp.width * bmp.height)
+        bmp.getPixels(pixels, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+        val enhanced = DocumentEnhance.enhance(pixels, threshold)
+        bmp.setPixels(enhanced, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+        val ok = bmp.compress(Bitmap.CompressFormat.JPEG, 92, FileOutputStream(jpeg))
+        bmp.recycle()
+        ok
+    }.onFailure { Log.w(TAG, "document enhance failed: ${it.message}") }.getOrDefault(false)
+
     fun burnWatermark(jpeg: File, lines: List<String>): Boolean = runCatching {
         val bmp = BitmapFactory.decodeFile(jpeg.absolutePath) ?: return false
         val canvas = Canvas(bmp)

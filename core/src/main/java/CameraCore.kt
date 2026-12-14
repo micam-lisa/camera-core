@@ -12,6 +12,7 @@ import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
@@ -69,6 +70,10 @@ class CameraCore(private val context: Context) {
     )
 
     val isRecording: Boolean get() = recording != null
+
+    /** Live barcode callback (BARCODE mode); invoked off the main thread. */
+    var onBarcode: ((String) -> Unit)? = null
+    private var barcodeAnalyzer: BarcodeAnalyzer? = null
 
     /** Bind (or rebind) a session. Main-thread only (CameraX requirement). */
     fun bind(
@@ -177,8 +182,22 @@ class CameraCore(private val context: Context) {
                     val video = videoBuilder.build()
                     videoCapture = video
 
+                    val useCases = mutableListOf<androidx.camera.core.UseCase>(
+                        preview, capture, video,
+                    )
+                    if (config.mode == CameraMode.BARCODE) {
+                        barcodeAnalyzer?.close()
+                        val analyzer = BarcodeAnalyzer { code -> onBarcode?.invoke(code) }
+                        barcodeAnalyzer = analyzer
+                        val analysis = ImageAnalysis.Builder()
+                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                            .build()
+                        analysis.setAnalyzer(captureExecutor, analyzer)
+                        useCases.add(analysis)
+                        Log.i(TAG, "barcode analysis use-case attached")
+                    }
                     camera = prov.bindToLifecycle(
-                        lifecycleOwner, selector, preview, capture, video,
+                        lifecycleOwner, selector, useCases,
                     )
                     camera?.cameraControl?.enableTorch(config.torchOn)
                     Log.i(TAG, "bound mode=${config.mode} eisMode=${config.videoStabilizationMode}")
@@ -211,6 +230,19 @@ class CameraCore(private val context: Context) {
         val advertised = advertisedJpegSizes(config.cameraId) ?: return w to h
         return StillSizeSelector.clamp(w, h, advertised) ?: (w to h)
     }
+
+    /** Closest advertised AE fps range for [fps] (exact match preferred). */
+    private fun bestFpsRange(cameraId: String?, fps: Int): android.util.Range<Int>? = runCatching {
+        val manager = context.getSystemService(Context.CAMERA_SERVICE)
+            as android.hardware.camera2.CameraManager
+        val id = cameraId ?: manager.cameraIdList.firstOrNull() ?: return null
+        val ranges = manager.getCameraCharacteristics(id).get(
+            android.hardware.camera2.CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES,
+        ) ?: return null
+        ranges.firstOrNull { it.lower == fps && it.upper == fps }
+            ?: ranges.filter { fps in it.lower..it.upper }.minByOrNull { it.upper - it.lower }
+            ?: ranges.minByOrNull { kotlin.math.abs(it.lower - fps) }
+    }.getOrNull()
 
     private fun advertisedJpegSizes(cameraId: String?): List<Pair<Int, Int>>? = runCatching {
         val manager = context.getSystemService(Context.CAMERA_SERVICE)
@@ -495,6 +527,14 @@ class CameraCore(private val context: Context) {
                 CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF,
             )
             ext.setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, distance)
+        }
+        config.videoFps?.let { fps ->
+            bestFpsRange(config.cameraId, fps)?.let { range ->
+                ext.setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range,
+                )
+                Log.i(TAG, "AE fps range ${range.lower}..${range.upper} for requested $fps")
+            }
         }
         ext.setCaptureRequestOption(
             CaptureRequest.CONTROL_CAPTURE_INTENT,
