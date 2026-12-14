@@ -197,7 +197,7 @@ class CameraCore(private val context: Context) {
                         Log.i(TAG, "barcode analysis use-case attached")
                     }
                     camera = prov.bindToLifecycle(
-                        lifecycleOwner, selector, useCases,
+                        lifecycleOwner, selector, *useCases.toTypedArray(),
                     )
                     camera?.cameraControl?.enableTorch(config.torchOn)
                     Log.i(TAG, "bound mode=${config.mode} eisMode=${config.videoStabilizationMode}")
