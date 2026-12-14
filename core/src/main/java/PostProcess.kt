@@ -23,6 +23,21 @@ import kotlin.math.abs
  */
 object PostProcess {
 
+    /** Apply an app-layer [ColorFilter] to a JPEG in place (row 13). */
+    fun applyColorFilter(jpeg: File, filter: ColorFilter): Boolean {
+        if (filter == ColorFilter.NONE) return true
+        return runCatching {
+            val bmp = BitmapFactory.decodeFile(jpeg.absolutePath) ?: return false
+            val pixels = IntArray(bmp.width * bmp.height)
+            bmp.getPixels(pixels, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+            ColorFilters.applyToPixels(pixels, filter)
+            bmp.setPixels(pixels, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+            val ok = bmp.compress(Bitmap.CompressFormat.JPEG, 92, FileOutputStream(jpeg))
+            bmp.recycle()
+            ok
+        }.onFailure { Log.w(TAG, "color filter failed: ${it.message}") }.getOrDefault(false)
+    }
+
     fun burnWatermark(jpeg: File, lines: List<String>): Boolean = runCatching {
         val bmp = BitmapFactory.decodeFile(jpeg.absolutePath) ?: return false
         val canvas = Canvas(bmp)

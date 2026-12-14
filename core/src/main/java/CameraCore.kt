@@ -64,6 +64,7 @@ class CameraCore(private val context: Context) {
         val watermarkLines: List<String>,
         val portraitBlur: Boolean,
         val onDone: (File?) -> Unit,
+        val colorFilter: ColorFilter = ColorFilter.NONE,
     )
 
     val isRecording: Boolean get() = recording != null
@@ -239,9 +240,10 @@ class CameraCore(private val context: Context) {
         file: File,
         watermarkLines: List<String> = emptyList(),
         portraitBlur: Boolean = false,
+        colorFilter: ColorFilter = ColorFilter.NONE,
         onDone: (File?) -> Unit,
     ) {
-        val request = PendingCapture(file, watermarkLines, portraitBlur, onDone)
+        val request = PendingCapture(file, watermarkLines, portraitBlur, onDone, colorFilter)
         val decision = synchronized(captureQueue) {
             val d = captureQueue.decide()
             when (d) {
@@ -283,6 +285,9 @@ class CameraCore(private val context: Context) {
             captureExecutor,
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                    if (request.colorFilter != ColorFilter.NONE) {
+                        PostProcess.applyColorFilter(file, request.colorFilter)
+                    }
                     if (request.watermarkLines.isNotEmpty()) {
                         PostProcess.burnWatermark(file, request.watermarkLines)
                     }
