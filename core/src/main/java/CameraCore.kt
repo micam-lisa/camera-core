@@ -13,7 +13,6 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
-import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -286,12 +285,6 @@ class CameraCore(private val context: Context) {
                 ResolutionStrategy(
                     Size(width, height),
                     ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
-                ),
-            )
-            .setAspectRatioStrategy(
-                AspectRatioStrategy(
-                    AspectRatioStrategy.ASPECT_RATIO_4_3,
-                    AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY,
                 ),
             )
             .build()
