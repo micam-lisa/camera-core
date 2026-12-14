@@ -65,6 +65,7 @@ class CameraCore(private val context: Context) {
         val portraitBlur: Boolean,
         val onDone: (File?) -> Unit,
         val colorFilter: ColorFilter = ColorFilter.NONE,
+        val attempts: Int = 0,
     )
 
     val isRecording: Boolean get() = recording != null
@@ -306,7 +307,24 @@ class CameraCore(private val context: Context) {
                     Log.e(TAG, "takePicture failed", exception)
                     mainHandler.post {
                         synchronized(captureQueue) { captureQueue.finishCapture() }
-                        request.onDone(null)
+                        if (isRetryable(exception) && request.attempts < MAX_CAPTURE_RETRIES) {
+                            // Session still OPENING after a rebind (observed on
+                            // lisa): requeue at head and retry shortly — the
+                            // user's capture must not vanish because the drain
+                            // raced camera activation.
+                            val retry = request.copy(attempts = request.attempts + 1)
+                            val requeued = synchronized(captureQueue) {
+                                captureQueue.enqueueFirst(retry)
+                            }
+                            Log.i(TAG, "capture retry ${retry.attempts}/$MAX_CAPTURE_RETRIES requeued=$requeued: ${file.name}")
+                            if (requeued) {
+                                mainHandler.postDelayed({ drainCaptureQueue() }, RETRY_DELAY_MS)
+                            } else {
+                                request.onDone(null)
+                            }
+                        } else {
+                            request.onDone(null)
+                        }
                         drainCaptureQueue()
                     }
                 }
@@ -488,5 +506,14 @@ class CameraCore(private val context: Context) {
         )
     }
 
-    private companion object { const val TAG = "CameraCore" }
+    private fun isRetryable(exception: ImageCaptureException): Boolean =
+        exception.type == ImageCaptureException.ERROR_CAMERA_CLOSED ||
+            exception.type == ImageCaptureException.ERROR_CAMERA_DISCONNECTED ||
+            exception.type == ImageCaptureException.ERROR_CAPTURE_FAILED
+
+    private companion object {
+        const val TAG = "CameraCore"
+        const val MAX_CAPTURE_RETRIES = 3
+        const val RETRY_DELAY_MS = 400L
+    }
 }

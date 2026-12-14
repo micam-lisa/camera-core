@@ -51,6 +51,13 @@ class CaptureQueue<T>(private val maxPending: Int = DEFAULT_MAX_PENDING) {
         return true
     }
 
+    /** Re-queue at the head (retry priority); returns false when full. */
+    fun enqueueFirst(item: T): Boolean {
+        if (pending.size >= maxPending) return false
+        pending.addFirst(item)
+        return true
+    }
+
     fun onBindingStarted() {
         binding = true
     }

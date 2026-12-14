@@ -76,6 +76,15 @@ class CaptureQueueTest {
     }
 
     @Test
+    fun enqueueFirst_retryJumpsQueueHead() {
+        val q = CaptureQueue<String>()
+        q.onBindingStarted()
+        q.enqueue("later")
+        assertTrue(q.enqueueFirst("retry"))
+        assertEquals("retry", q.onBindingFinished())
+    }
+
+    @Test
     fun clear_drainsAllInOrder() {
         val q = CaptureQueue<Int>()
         q.enqueue(1); q.enqueue(2)
