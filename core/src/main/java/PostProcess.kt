@@ -1,0 +1,175 @@
+package org.micam.lisa.core
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.util.Log
+import java.io.File
+import java.io.FileOutputStream
+import kotlin.math.abs
+
+/**
+ * Lightweight post-capture processing (pure framework graphics, no natives).
+ *
+ * - [burnWatermark]: timestamp/device text burned into a JPEG (equivalent of
+ *   stock MiCam's `libYuvWatermark` path).
+ * - [portraitBlur]: background-blur composite (downscaled box blur + sharp
+ *   centre ellipse). An approximation of stock `ALGO_UP_SINGLE_BOKEH`;
+ *   deliberately documented as such in the UI/feature matrix.
+ * - [stitchHorizontal]: naive overlap-blend panorama from sequential frames.
+ */
+object PostProcess {
+
+    fun burnWatermark(jpeg: File, lines: List<String>): Boolean = runCatching {
+        val bmp = BitmapFactory.decodeFile(jpeg.absolutePath) ?: return false
+        val canvas = Canvas(bmp)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            alpha = 220
+            textSize = bmp.height / 28f
+            setShadowLayer(6f, 2f, 2f, Color.BLACK)
+        }
+        val margin = bmp.width * 0.03f
+        var y = bmp.height - margin
+        for (line in lines.asReversed()) {
+            canvas.drawText(line, margin, y, paint)
+            y -= paint.textSize * 1.3f
+        }
+        bmp.compress(Bitmap.CompressFormat.JPEG, 92, FileOutputStream(jpeg))
+        bmp.recycle()
+        true
+    }.onFailure { Log.w(TAG, "watermark failed: ${it.message}") }.getOrDefault(false)
+
+    fun portraitBlur(jpeg: File): Boolean = runCatching {
+        val original = BitmapFactory.decodeFile(jpeg.absolutePath) ?: return false
+        val smallWidth = (original.width / 8f).toInt().coerceAtLeast(16)
+        val smallHeight = (original.height.toFloat() * smallWidth / original.width)
+            .toInt().coerceAtLeast(16)
+        val small = Bitmap.createScaledBitmap(original, smallWidth, smallHeight, true)
+        val blurredSmall = boxBlur(small, radius = 3)
+        val blurred = Bitmap.createScaledBitmap(blurredSmall, original.width, original.height, true)
+        small.recycle(); blurredSmall.recycle()
+
+        val out = Bitmap.createBitmap(original.width, original.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawBitmap(blurred, 0f, 0f, null)
+        // Sharp subject region: centred ellipse (portrait framing assumption).
+        val save = canvas.save()
+        val cx = original.width / 2f
+        val cy = original.height / 2f
+        val rx = original.width * 0.30f
+        val ry = original.height * 0.38f
+        canvas.clipPath(android.graphics.Path().apply {
+            addOval(RectF(cx - rx, cy - ry, cx + rx, cy + ry), android.graphics.Path.Direction.CW)
+        })
+        canvas.drawBitmap(original, 0f, 0f, null)
+        canvas.restoreToCount(save)
+        out.compress(Bitmap.CompressFormat.JPEG, 92, FileOutputStream(jpeg))
+        original.recycle(); blurred.recycle(); out.recycle()
+        true
+    }.onFailure { Log.w(TAG, "portrait blur failed: ${it.message}") }.getOrDefault(false)
+
+    /** Separable box blur on a small bitmap. */
+    private fun boxBlur(src: Bitmap, radius: Int): Bitmap {
+        val w = src.width; val h = src.height
+        val pixels = IntArray(w * h)
+        src.getPixels(pixels, 0, w, 0, 0, w, h)
+        fun channel(px: Int, shift: Int) = (px shr shift) and 0xFF
+        val tmp = IntArray(w * h)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                var r = 0; var g = 0; var b = 0; var n = 0
+                for (dx in -radius..radius) {
+                    val sx = (x + dx).coerceIn(0, w - 1)
+                    val px = pixels[y * w + sx]
+                    r += channel(px, 16); g += channel(px, 8); b += channel(px, 0); n++
+                }
+                tmp[y * w + x] =
+                    (0xFF shl 24) or ((r / n) shl 16) or ((g / n) shl 8) or (b / n)
+            }
+        }
+        val dst = IntArray(w * h)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                var r = 0; var g = 0; var b = 0; var n = 0
+                for (dy in -radius..radius) {
+                    val sy = (y + dy).coerceIn(0, h - 1)
+                    val px = tmp[sy * w + x]
+                    r += channel(px, 16); g += channel(px, 8); b += channel(px, 0); n++
+                }
+                dst[y * w + x] =
+                    (0xFF shl 24) or ((r / n) shl 16) or ((g / n) shl 8) or (b / n)
+            }
+        }
+        return Bitmap.createBitmap(dst, w, h, Bitmap.Config.ARGB_8888)
+    }
+
+    /**
+     * Naive horizontal panorama: frames resized to a common height, overlapped
+     * by 25% with linear alpha blending. Experimental by design (stock uses a
+     * CamX pano pipeline); exposures should be locked by the caller.
+     */
+    fun stitchHorizontal(frames: List<File>, outJpeg: File, targetHeight: Int = 1600): Boolean =
+        runCatching {
+            require(frames.size >= 2) { "need >= 2 frames" }
+            val bitmaps = frames.mapNotNull { f ->
+                val bmp = BitmapFactory.decodeFile(f.absolutePath) ?: return@mapNotNull null
+                val w = (bmp.width.toFloat() * targetHeight / bmp.height).toInt()
+                val scaled = Bitmap.createScaledBitmap(bmp, w, targetHeight, true)
+                if (scaled !== bmp) bmp.recycle()
+                scaled
+            }
+            require(bitmaps.size >= 2) { "fewer than 2 decodable frames" }
+            val overlap = (bitmaps.first().width * 0.25f).toInt()
+            val step = bitmaps.first().width - overlap
+            val totalWidth = step * (bitmaps.size - 1) + bitmaps.first().width
+            val pano = Bitmap.createBitmap(totalWidth, targetHeight, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(pano)
+            bitmaps.forEachIndexed { index, bmp ->
+                val left = index * step
+                if (index == 0) {
+                    canvas.drawBitmap(bmp, left.toFloat(), 0f, null)
+                } else {
+                    // Blend the overlap strip: draw incoming frame, then feather.
+                    canvas.drawBitmap(bmp, left.toFloat(), 0f, null)
+                    val fade = Paint().apply { alpha = 255 }
+                    fade.alpha = 128
+                    canvas.drawRect(
+                        RectF(left.toFloat(), 0f, (left + overlap).toFloat(), targetHeight.toFloat()),
+                        fade.apply { color = Color.TRANSPARENT; xfermode = null },
+                    )
+                    // Simple alpha feather pass over the seam columns.
+                    for (x in 0 until overlap) {
+                        val a = (abs(overlap - x).toFloat() / overlap * 255).toInt()
+                        val prev = bitmaps[index - 1]
+                        val px = prev.getPixel((prev.width - overlap + x).coerceIn(0, prev.width - 1), 0)
+                        val nx = bmp.getPixel(x.coerceIn(0, bmp.width - 1), 0)
+                        for (yy in 0 until targetHeight) {
+                            val p1 = prev.getPixel((prev.width - overlap + x).coerceIn(0, prev.width - 1), yy)
+                            val p2 = bmp.getPixel(x.coerceIn(0, bmp.width - 1), yy)
+                            val blended = blend(p1, p2, a)
+                            pano.setPixel(left + x, yy, blended)
+                        }
+                        if (px == nx) continue
+                    }
+                }
+            }
+            pano.compress(Bitmap.CompressFormat.JPEG, 90, FileOutputStream(outJpeg))
+            bitmaps.forEach { it.recycle() }
+            pano.recycle()
+            true
+        }.onFailure { Log.w(TAG, "stitch failed: ${it.message}") }.getOrDefault(false)
+
+    private fun blend(a: Int, b: Int, alphaA: Int): Int {
+        val t = alphaA / 255f
+        val r = (((a shr 16) and 0xFF) * t + ((b shr 16) and 0xFF) * (1 - t)).toInt()
+        val g = (((a shr 8) and 0xFF) * t + ((b shr 8) and 0xFF) * (1 - t)).toInt()
+        val bl = ((a and 0xFF) * t + (b and 0xFF) * (1 - t)).toInt()
+        return (0xFF shl 24) or (r shl 16) or (g shl 8) or bl
+    }
+
+    private const val TAG = "PostProcess"
+}
