@@ -79,7 +79,10 @@ class CameraCore(private val context: Context) {
     ) {
         synchronized(captureQueue) { captureQueue.onBindingStarted() }
         val future = ProcessCameraProvider.getInstance(context)
-        ContextCompat.getMainExecutor(context).execute {
+        // Non-blocking completion: blocking get() on the main executor can
+        // deadlock first-launch provider init (observed on lisa 2026-12-14:
+        // binding stuck true, queued captures never drained).
+        future.addListener({
             runCatching { future.get() }
                 .onSuccess { prov ->
                     runCatching { bindSession(prov, lifecycleOwner, previewView, config) }
@@ -101,7 +104,7 @@ class CameraCore(private val context: Context) {
                     onError(it)
                     drainCaptureQueue()
                 }
-        }
+        }, ContextCompat.getMainExecutor(context))
     }
 
     /** Execute the next queued capture on the main thread, if idle. */
