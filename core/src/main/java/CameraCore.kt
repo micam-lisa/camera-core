@@ -506,10 +506,14 @@ class CameraCore(private val context: Context) {
         )
     }
 
-    private fun isRetryable(exception: ImageCaptureException): Boolean =
-        exception.type == ImageCaptureException.ERROR_CAMERA_CLOSED ||
-            exception.type == ImageCaptureException.ERROR_CAMERA_DISCONNECTED ||
-            exception.type == ImageCaptureException.ERROR_CAPTURE_FAILED
+    // CameraX 1.4.2 ImageCaptureException exposes no stable type constants
+    // usable here, so match the messages observed on-device for the
+    // session-OPENING race ("Camera is closed.", "Failed to submit capture
+    // request", "Camera is not active").
+    private fun isRetryable(exception: ImageCaptureException): Boolean {
+        val msg = exception.message?.lowercase().orEmpty()
+        return "closed" in msg || "not active" in msg || "failed to submit" in msg
+    }
 
     private companion object {
         const val TAG = "CameraCore"
