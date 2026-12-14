@@ -17,8 +17,9 @@ class StillSizeSelectorTest {
 
     @Test
     fun unadvertisedRequest_clampsUpToNextAdvertised() {
-        // 4000x3000 (12 MP) is not advertised; next size up by pixels is 9248x6936.
-        assertEquals(9248 to 6936, StillSizeSelector.clamp(4000, 3000, advertised))
+        // 4000x3000 (12.0 MP) is not advertised; smallest advertised size with
+        // >= 12 MP pixels is 3472x3472 (~12.05 MP), below 9248x6936 (~64 MP).
+        assertEquals(3472 to 3472, StillSizeSelector.clamp(4000, 3000, advertised))
     }
 
     @Test
