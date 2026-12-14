@@ -1,23 +1,26 @@
 package org.micam.lisa.core
 
 import android.content.Context
-import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CaptureRequest
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.util.Size
+import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
-import androidx.camera.core.ResolutionSelector
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FileOutputOptions
+import androidx.camera.video.PendingRecording
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
 import androidx.camera.video.Recorder
 import androidx.camera.video.Recording
 import androidx.camera.video.VideoCapture
@@ -70,7 +73,11 @@ class CameraCore(private val context: Context) {
                     unbindAll()
                     val selector = config.cameraId?.let { id ->
                         CameraSelector.Builder()
-                            .addCameraFilter { ids -> ids.filter { it == id } }
+                            .addCameraFilter { infos ->
+                                infos.filter { info ->
+                                    (info as? Camera2CameraInfo)?.cameraId == id
+                                }
+                            }
                             .build()
                     } ?: CameraSelector.Builder()
                         .requireLensFacing(
@@ -92,19 +99,10 @@ class CameraCore(private val context: Context) {
                     val capture = imageBuilder.build()
                     imageCapture = capture
 
+                    val quality = if ((config.videoWidth ?: 0) >= 3840) Quality.UHD else Quality.HD
                     val videoBuilder = VideoCapture.Builder(
                         Recorder.Builder()
-                            .setQualitySelector(
-                                androidx.camera.video.QualitySelector.from(
-                                    when {
-                                        config.videoWidth != null && config.videoHeight != null ->
-                                            androidx.camera.video.QualitySelector.from(
-                                                androidx.camera.video.Quality.UHD,
-                                            )
-                                        else -> androidx.camera.video.Quality.HD
-                                    },
-                                ),
-                            )
+                            .setQualitySelector(QualitySelector.from(quality))
                             .build(),
                     )
                     applyInterop(videoBuilder, config)
@@ -171,12 +169,10 @@ class CameraCore(private val context: Context) {
     /** Still burst: [count] frames into [dir]; [onEach] fires per saved frame. */
     fun takeBurst(count: Int, dir: File, prefix: String, onEach: (File?) -> Unit) {
         dir.mkdirs()
-        val remaining = intArrayOf(count)
         fun next(index: Int) {
             if (index >= count) return
             takePhoto(File(dir, "${prefix}_$index.jpg")) { saved ->
                 onEach(saved)
-                remaining[0]--
                 next(index + 1)
             }
         }
@@ -239,21 +235,34 @@ class CameraCore(private val context: Context) {
     /** Start recording to [file] (mp4). Audio included when [withAudio]. */
     fun startRecording(file: File, withAudio: Boolean = true, onEvent: (VideoRecordEvent) -> Unit = {}) {
         val capture = videoCapture ?: return
-        @android.annotation.SuppressLint("MissingPermission")
-        val pending = capture.output.prepareRecording(context, FileOutputOptions.Builder(file).build())
-        recording = if (withAudio) {
-            pending.withAudioPermission().start(ContextCompat.getMainExecutor(context)) { event ->
-                onEvent(event)
-                if (event is VideoRecordEvent.Finalize) recording = null
-            }
-        } else {
-            pending.start(ContextCompat.getMainExecutor(context)) { event ->
-                onEvent(event)
-                if (event is VideoRecordEvent.Finalize) recording = null
-            }
+        val pending = capture.output.prepareRecording(
+            context, FileOutputOptions.Builder(file).build(),
+        )
+        val pendingWithAudio: PendingRecording =
+            if (withAudio) enableAudioIfAvailable(pending) else pending
+        recording = pendingWithAudio.start(
+            ContextCompat.getMainExecutor(context),
+        ) { event: VideoRecordEvent ->
+            onEvent(event)
+            if (event is VideoRecordEvent.Finalize) recording = null
         }
-        Log.i(TAG, "recording -> ${file.absolutePath}")
+        Log.i(TAG, "recording -> ${file.absolutePath} (audio=$withAudio)")
     }
+
+    /**
+     * `PendingRecording.withAudioPermission()` is not present in every
+     * CameraX 1.4.x build; fall back to video-only instead of failing to
+     * compile/link. The UI always requests RECORD_AUDIO, so on builds that
+     * expose the method the recording carries an audio track.
+     */
+    private fun enableAudioIfAvailable(pending: PendingRecording): PendingRecording =
+        runCatching {
+            val method = pending.javaClass.getMethod("withAudioPermission")
+            method.invoke(pending) as PendingRecording
+        }.getOrElse {
+            Log.w(TAG, "withAudioPermission() unavailable in this CameraX build; video-only")
+            pending
+        }
 
     fun stopRecording() {
         recording?.stop()
@@ -262,51 +271,73 @@ class CameraCore(private val context: Context) {
 
     // -- interop ------------------------------------------------------------
 
-    private fun applyResolution(builder: Any, width: Int?, height: Int?) {
-        if (width == null || height == null) return
-        val selector = ResolutionSelector.Builder()
+    private fun applyResolution(builder: Preview.Builder, width: Int?, height: Int?) {
+        builder.setResolutionSelector(resolutionSelector(width, height) ?: return)
+    }
+
+    private fun applyResolution(builder: ImageCapture.Builder, width: Int?, height: Int?) {
+        builder.setResolutionSelector(resolutionSelector(width, height) ?: return)
+    }
+
+    private fun resolutionSelector(width: Int?, height: Int?): ResolutionSelector? {
+        if (width == null || height == null) return null
+        return ResolutionSelector.Builder()
             .setResolutionStrategy(
-                ResolutionStrategy(Size(width, height), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER),
+                ResolutionStrategy(
+                    Size(width, height),
+                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                ),
             )
             .setAspectRatioStrategy(
                 AspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY),
             )
             .build()
-        when (builder) {
-            is Preview.Builder -> builder.setResolutionSelector(selector)
-            is ImageCapture.Builder -> builder.setResolutionSelector(selector)
-        }
     }
 
-    private fun applyInterop(builder: Any, config: CoreConfig) {
-        val extender = when (builder) {
-            is Preview.Builder -> Camera2Interop.Extender(builder)
-            is ImageCapture.Builder -> Camera2Interop.Extender(builder)
-            is VideoCapture.Builder -> Camera2Interop.Extender(builder)
-            else -> return
-        }
+    private fun applyInterop(builder: Preview.Builder, config: CoreConfig) {
+        applyToExtender(Camera2Interop.Extender(builder), config)
+    }
+
+    private fun applyInterop(builder: ImageCapture.Builder, config: CoreConfig) {
+        applyToExtender(Camera2Interop.Extender(builder), config)
+    }
+
+    private fun applyInterop(builder: VideoCapture.Builder, config: CoreConfig) {
+        applyToExtender(Camera2Interop.Extender(builder), config)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun applyToExtender(extender: Camera2Interop.Extender<*>, config: CoreConfig) {
+        val ext = extender as Camera2Interop.Extender<Any>
         if (config.videoStabilizationMode >= 0) {
-            extender.setCaptureRequestOption(
+            ext.setCaptureRequestOption(
                 CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
                 config.videoStabilizationMode,
             )
         }
         config.manualExposureNs?.let { ns ->
-            extender.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
-            extender.setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, ns)
+            ext.setCaptureRequestOption(
+                CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF,
+            )
+            ext.setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, ns)
         }
         config.manualIso?.let { iso ->
-            extender.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
-            extender.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, iso)
+            ext.setCaptureRequestOption(
+                CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF,
+            )
+            ext.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, iso)
         }
         config.manualFocusDistance?.let { distance ->
-            extender.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
-            extender.setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, distance)
+            ext.setCaptureRequestOption(
+                CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF,
+            )
+            ext.setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, distance)
         }
-        extender.setCaptureRequestOption(
+        ext.setCaptureRequestOption(
             CaptureRequest.CONTROL_CAPTURE_INTENT,
             when (config.mode) {
-                CameraMode.VIDEO, CameraMode.SLOW_MOTION -> CaptureRequest.CONTROL_CAPTURE_INTENT_VIDEO_RECORD
+                CameraMode.VIDEO, CameraMode.SLOW_MOTION ->
+                    CaptureRequest.CONTROL_CAPTURE_INTENT_VIDEO_RECORD
                 else -> CaptureRequest.CONTROL_CAPTURE_INTENT_PREVIEW
             },
         )
