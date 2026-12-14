@@ -21,7 +21,7 @@ jobs:
         with:
           gradle-version: "8.14.2"
       - name: Test + assemble
-        run: gradle :core:testDebugUnitTest :core:assembleRelease --stacktrace
+        run: gradle :core:testDebugUnitTest :core:lintDebug :core:assembleRelease --stacktrace
       - uses: actions/upload-artifact@v4
         with:
           name: camera-core-aar
