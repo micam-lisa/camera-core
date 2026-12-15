@@ -179,8 +179,14 @@ class CameraCore(private val context: Context) {
 
                     val imageBuilder = ImageCapture.Builder()
                         .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-                    val clamped = clampedStillSize(config)
-                    applyResolution(imageBuilder, clamped?.first, clamped?.second)
+                    // NOTE: exact-size clamping to the largest advertised size
+                    // stalled CamX session configuration on lisa (black
+                    // preview, hung captures, 2026-12-15). Pass the requested
+                    // size through and let CameraX ResolutionStrategy pick the
+                    // closest supported stream (pre-clamp behaviour, verified
+                    // working 21:52). StillSizeSelector kept for picker-side
+                    // validation/tests.
+                    applyResolution(imageBuilder, config.jpegWidth, config.jpegHeight)
                     applyInterop(imageBuilder, config)
                     val capture = imageBuilder.build()
                     imageCapture = capture
