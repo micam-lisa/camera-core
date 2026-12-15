@@ -310,65 +310,45 @@ class CameraCore(private val context: Context) {
             }
         }
 
-        // Explicit stream use cases: CamX derives its session operation mode
-        // from them; the DEFAULT use case is rejected for still+preview
-        // combos on lisa (observed configure failures, 2026-12-15).
-        fun outputConfig(surface: Surface, useCase: Long): android.hardware.camera2.params.OutputConfiguration {
-            val oc = android.hardware.camera2.params.OutputConfiguration(surface)
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                oc.setStreamUseCase(useCase)
+        // Legacy session API: this CamX HAL (chi-cdk from the Android 14 era
+        // vendor image) rejects SessionConfiguration/OutputConfiguration
+        // negotiation (onConfigureFailed at every size, 2026-12-15), while
+        // the legacy surface-list path configures fine (as CameraX did).
+        Log.i(TAG, "creating legacy session with ${surfaces.size} surfaces")
+        val stateCallback = object : CameraCaptureSession.StateCallback() {
+            override fun onConfigured(session: CameraCaptureSession) {
+                captureSession = session
+                runCatching {
+                    val builder = buildRequest(config, device, pSurface, recordingSurface != null)
+                    currentRequestBuilder = builder
+                    session.setRepeatingRequest(builder.build(), null, cameraHandler)
+                    Log.i(TAG, "prepared session mode=${config.mode} cam=${device.id}")
+                    synchronized(captureQueue) { captureQueue.finishBinding() }
+                    onReady()
+                    drainCaptureQueue()
+                }.onFailure {
+                    Log.e(TAG, "start preview failed", it)
+                    synchronized(captureQueue) { captureQueue.finishBinding() }
+                    onError(it)
+                    drainCaptureQueue()
+                }
             }
-            return oc
-        }
-        val outputConfigs = mutableListOf<android.hardware.camera2.params.OutputConfiguration>()
-        outputConfigs.add(outputConfig(pSurface, 1L /* USE_CASE_PREVIEW */))
-        outputConfigs.add(outputConfig(reader.surface, 2L /* USE_CASE_STILL_CAPTURE */))
-        if (recordingSurface != null) {
-            outputConfigs.add(outputConfig(recordingSurface, 3L /* USE_CASE_VIDEO_RECORD */))
-        }
-        analysisReader?.let { outputConfigs.add(outputConfig(it.surface, 1L /* USE_CASE_PREVIEW */)) }
-        val sessionConfig = SessionConfiguration(
-            SessionConfiguration.SESSION_REGULAR,
-            outputConfigs,
-            mainExecutor,
-            object : CameraCaptureSession.StateCallback() {
-                override fun onConfigured(session: CameraCaptureSession) {
-                    captureSession = session
-                    runCatching {
-                        val builder = buildRequest(config, device, pSurface, recordingSurface != null)
-                        currentRequestBuilder = builder
-                        session.setRepeatingRequest(builder.build(), null, cameraHandler)
-                        Log.i(TAG, "prepared session mode=${config.mode} cam=${device.id}")
-                        synchronized(captureQueue) { captureQueue.finishBinding() }
-                        onReady()
-                        drainCaptureQueue()
-                    }.onFailure {
-                        Log.e(TAG, "start preview failed", it)
-                        synchronized(captureQueue) { captureQueue.finishBinding() }
-                        onError(it)
-                        drainCaptureQueue()
-                    }
-                }
 
-                override fun onConfigureFailed(session: CameraCaptureSession) {
-                    Log.e(TAG, "session configure failed (still=${effectiveStill.width}x${effectiveStill.height} preview=${previewSize.width}x${previewSize.height})")
-                    // Fallback ladder: shrink the JPEG stream and retry once
-                    // at 1920x1440, then give up. CamX public sessions reject
-                    // some max-size combinations (observed on lisa).
-                    if (!stillFallbackTried && stillSize.width > 1920) {
-                        stillFallbackTried = true
-                        Log.w(TAG, "retrying session with still 1920x1440")
-                        createSession(config, previewView, onReady, onError, recordingSurface, stillOverride = android.util.Size(1920, 1440))
-                    } else {
-                        val err = IllegalStateException("session configure failed")
-                        synchronized(captureQueue) { captureQueue.finishBinding() }
-                        onError(err)
-                        drainCaptureQueue()
-                    }
+            override fun onConfigureFailed(session: CameraCaptureSession) {
+                Log.e(TAG, "session configure failed (still=${effectiveStill.width}x${effectiveStill.height} preview=${previewSize.width}x${previewSize.height})")
+                if (!stillFallbackTried && effectiveStill.width > 1920) {
+                    stillFallbackTried = true
+                    Log.w(TAG, "retrying session with still 1920x1440")
+                    createSession(config, previewView, onReady, onError, recordingSurface, stillOverride = android.util.Size(1920, 1440))
+                } else {
+                    val err = IllegalStateException("session configure failed")
+                    synchronized(captureQueue) { captureQueue.finishBinding() }
+                    onError(err)
+                    drainCaptureQueue()
                 }
-            },
-        )
-        runCatching { device.createCaptureSession(sessionConfig) }
+            }
+        }
+        runCatching { device.createCaptureSession(surfaces, stateCallback, cameraHandler) }
             .onFailure {
                 Log.e(TAG, "createCaptureSession failed", it)
                 synchronized(captureQueue) { captureQueue.finishBinding() }
