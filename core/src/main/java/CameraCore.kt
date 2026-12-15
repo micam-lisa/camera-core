@@ -183,6 +183,7 @@ class CameraCore(private val context: Context) {
             return
         }
         activeCameraId = cameraId
+        VerboseLog.i(TAG, "opening cameraId=$cameraId candidateIdx=$bindCandidateIndex/${bindCandidates.size}")
         if (ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) !=
             PackageManager.PERMISSION_GRANTED
         ) {
@@ -389,6 +390,7 @@ class CameraCore(private val context: Context) {
         }, cameraHandler)
         imageReader = reader
 
+        VerboseLog.i(TAG, "createSession surfaces=${surfaces.size} constrained=${isConstrainedLens(characteristics)} mode=${config.mode} eisMode=${config.videoStabilizationMode}")
         Log.i(TAG, "session streams: cam=${device.id} preview=${effectivePreviewSize.width}x${effectivePreviewSize.height} still=${stillSize.width}x${stillSize.height} rec=${recordingSurface != null}")
         val surfaces = mutableListOf(pSurface, reader.surface)
         recordingSurface?.let { surfaces.add(it) }
@@ -538,6 +540,7 @@ class CameraCore(private val context: Context) {
         if (zoomRatio != 1f && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
             runCatching { builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio) }
         }
+        VerboseLog.d(TAG, "buildRequest eis=${config.videoStabilizationMode} expNs=${config.manualExposureNs} iso=${config.manualIso} ev=$totalEvComp fps=${config.videoFps} zoom=$zoomRatio torch=$torchOn")
         builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT,
             when (config.mode) {
                 CameraMode.VIDEO, CameraMode.SLOW_MOTION ->
@@ -696,6 +699,7 @@ class CameraCore(private val context: Context) {
         // Still capture template overrides for JPEG quality/orientation.
         builder.set(CaptureRequest.JPEG_QUALITY, 95.toByte())
         builder.set(CaptureRequest.JPEG_ORIENTATION, 0)
+        VerboseLog.i(TAG, "still submit file=${request.file.name} gen=$generation attempts=${request.attempts}")
         runCatching {
             session.capture(builder.build(), null, cameraHandler)
         }.onFailure {
@@ -711,6 +715,7 @@ class CameraCore(private val context: Context) {
 
     @androidx.annotation.RequiresPermission(android.Manifest.permission.CAMERA)
     private fun completeStill(jpegBytes: ByteArray) {
+        VerboseLog.i(TAG, "reader frame bytes=${jpegBytes.size} format=$activeReaderFormat")
         val request = pendingStill ?: return
         val generation = pendingGeneration
         // Honour actual reader format: a JPEG fallback must not keep a
@@ -937,6 +942,7 @@ class CameraCore(private val context: Context) {
     @Suppress("DEPRECATION")
     private fun buildRecorder(device: CameraDevice, config: CoreConfig, file: File, withAudio: Boolean): MediaRecorder? {
         val size = chooseVideoSize(config, device.id)
+        VerboseLog.i(TAG, "recorder build size=${size.width}x${size.height} audio=$withAudio fps=${config.videoFps}")
         return runCatching {
             MediaRecorder().apply {
                 // No setCamera(): Camera2 session drives the recorder surface.
