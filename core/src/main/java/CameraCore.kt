@@ -376,7 +376,14 @@ class CameraCore(private val context: Context) {
                     stillFallbackTried = false
                     Log.w(TAG, "trying next camera candidate ${bindCandidates[bindCandidateIndex]}")
                     closeCameraLocked()
-                    openCameraInternal(config, previewView, onReady, onError)
+                    try {
+                        openCameraInternal(config, previewView, onReady, onError)
+                    } catch (e: SecurityException) {
+                        Log.e(TAG, "candidate open denied", e)
+                        synchronized(captureQueue) { captureQueue.finishBinding() }
+                        onError(e)
+                        drainCaptureQueue()
+                    }
                 } else {
                     val err = IllegalStateException("session configure failed")
                     synchronized(captureQueue) { captureQueue.finishBinding() }
