@@ -208,6 +208,19 @@ object PostProcess {
         require(frames.isNotEmpty()) { "no frames" }
         var acc: IntArray? = null
         var width = 0; var height = 0; var count = 0
+        var refGray: IntArray? = null
+        var refGrayW = 0; var refGrayH = 0
+        fun grayDownscale(px: IntArray, w: Int, h: Int): Pair<IntArray, Pair<Int, Int>> {
+            val step = maxOf(1, w / 480)
+            val gw = (w + step - 1) / step; val gh = (h + step - 1) / step
+            val g = IntArray(gw * gh)
+            for (y in 0 until gh) for (x in 0 until gw) {
+                val p0 = px[minOf(y * step, h - 1) * w + minOf(x * step, w - 1)]
+                g[y * gw + x] = (0.299 * ((p0 shr 16) and 0xFF) +
+                    0.587 * ((p0 shr 8) and 0xFF) + 0.114 * (p0 and 0xFF)).toInt()
+            }
+            return g to (gw to gh)
+        }
         for (f in frames) {
             val bmp = BitmapFactory.decodeFile(f.absolutePath) ?: continue
             val scale = MAX_STACK_WIDTH.toFloat() / bmp.width.coerceAtLeast(1)
@@ -226,8 +239,26 @@ object PostProcess {
                 acc = IntArray(width * height * 3)
             }
             if (scaled.width == width && scaled.height == height) {
-                val px = IntArray(width * height)
+                var px = IntArray(width * height)
                 scaled.getPixels(px, 0, width, 0, 0, width, height)
+                // Align handheld drift to the first frame (integer shift).
+                val (gray, gSize) = grayDownscale(px, width, height)
+                if (refGray == null) {
+                    refGray = gray; refGrayW = gSize.first; refGrayH = gSize.second
+                } else if (count > 0) {
+                    val (sdx, sdy) = ShiftAlign.estimateShift(
+                        refGray, refGrayW, refGrayH, gray, gSize.first, gSize.second,
+                        maxShift = 12,
+                    )
+                    if (sdx != 0 || sdy != 0) {
+                        val scaleX = width.toFloat() / refGrayW.coerceAtLeast(1)
+                        val scaleY = height.toFloat() / refGrayH.coerceAtLeast(1)
+                        px = ShiftAlign.shift(
+                            px, width, height,
+                            (sdx * scaleX).toInt(), (sdy * scaleY).toInt(),
+                        )
+                    }
+                }
                 for (i in px.indices) {
                     acc[i * 3] += (px[i] shr 16) and 0xFF
                     acc[i * 3 + 1] += (px[i] shr 8) and 0xFF
@@ -283,7 +314,21 @@ object PostProcess {
             bmp.getPixels(px, 0, w, 0, 0, w, h)
             px
         }
-        val merged = HdrAndStack.mergeHdr(arrays)
+        // Align brackets to the mid exposure (handheld drift compensation).
+        val aligned = arrays.mapIndexed { idx, arr ->
+            if (idx == 0) {
+                arr
+            } else {
+                val ref = arrays[0]
+                val (sdx, sdy) = ShiftAlign.estimateShift(
+                    DocumentPerspective.toGrayscale(ref), w, h,
+                    DocumentPerspective.toGrayscale(arr), w, h,
+                    maxShift = 16,
+                )
+                if (sdx == 0 && sdy == 0) arr else ShiftAlign.shift(arr, w, h, sdx, sdy)
+            }
+        }
+        val merged = HdrAndStack.mergeHdr(aligned)
         val out = Bitmap.createBitmap(merged, w, h, Bitmap.Config.ARGB_8888)
         val ok = out.compress(Bitmap.CompressFormat.JPEG, 92, FileOutputStream(outJpeg))
         bitmaps.forEach { it.recycle() }; out.recycle()
