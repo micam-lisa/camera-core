@@ -729,15 +729,15 @@ class CameraCore(private val context: Context) {
                 val retry = request.copy(attempts = request.attempts + 1)
                 val requeued = synchronized(captureQueue) { captureQueue.enqueueFirst(retry) }
                 Log.i(TAG, "null-session retry ${retry.attempts}/$MAX_CAPTURE_RETRIES requeued=$requeued: ${request.file.name}")
-                if (requeued) {
-                    mainHandler.postDelayed({ drainCaptureQueue() }, RETRY_DELAY_MS)
-                } else {
+                if (!requeued) {
                     mainHandler.post { request.onDone(null) }
                 }
+                // No drain here: bind completion (onConfigured/onError) drains
+                // the queue when the session actually exists. Draining now
+                // would burn the retry budget against a still-null session.
             } else {
                 mainHandler.post { request.onDone(null) }
             }
-            drainCaptureQueue()
             return
         }
         val config = lastConfig ?: CoreConfig(cameraId = activeCameraId)
