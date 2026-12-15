@@ -869,6 +869,15 @@ class CameraCore(private val context: Context) {
         mainHandler.post(runnable)
     }
 
+    /** Mux timelapse frames to MP4 off-thread; callback on main thread. */
+    fun muxTimelapseAsync(frames: List<File>, outMp4: File, onDone: (File?) -> Unit) {
+        captureExecutor.execute {
+            val ok = TimelapseMuxer.muxFrames(frames, outMp4)
+            Log.i(TAG, "timelapse mux ok=$ok frames=${frames.size} -> ${outMp4.name}")
+            mainHandler.post { onDone(if (ok) outMp4 else null) }
+        }
+    }
+
     fun stopTimelapse() {
         timelapseRunnables.forEach { mainHandler.removeCallbacks(it) }
         timelapseRunnables.clear()
