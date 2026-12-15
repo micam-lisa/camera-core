@@ -54,10 +54,59 @@ object PostProcess {
         ok
     }.onFailure { Log.w(TAG, "glow filter failed: ${it.message}") }.getOrDefault(false)
 
+
+    // -- native-linked conversions (micam-native kernels with Kotlin fallback) --
+
+    private fun bitmapToRgba(bmp: Bitmap): ByteArray {
+        val px = IntArray(bmp.width * bmp.height)
+        bmp.getPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+        val out = ByteArray(px.size * 4)
+        for (i in px.indices) {
+            val o = i * 4
+            out[o] = ((px[i] shr 16) and 0xFF).toByte()
+            out[o + 1] = ((px[i] shr 8) and 0xFF).toByte()
+            out[o + 2] = (px[i] and 0xFF).toByte()
+            out[o + 3] = ((px[i] ushr 24) and 0xFF).toByte()
+        }
+        return out
+    }
+
+    private fun rgbaToBitmap(rgba: ByteArray, w: Int, h: Int): Bitmap {
+        val px = IntArray(w * h)
+        for (i in px.indices) {
+            val o = i * 4
+            px[i] = ((rgba[o + 3].toInt() and 0xFF) shl 24) or
+                ((rgba[o].toInt() and 0xFF) shl 16) or
+                ((rgba[o + 1].toInt() and 0xFF) shl 8) or
+                (rgba[o + 2].toInt() and 0xFF)
+        }
+        return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+    }
+
+    private fun colorKind(filter: ColorFilter): Int = when (filter) {
+        ColorFilter.NONE, ColorFilter.GLOW -> 0
+        ColorFilter.MONO -> 1
+        ColorFilter.SEPIA -> 2
+        ColorFilter.VIVID -> 3
+        ColorFilter.COOL -> 4
+        ColorFilter.WARM -> 5
+    }
+
     /** Apply an app-layer [ColorFilter] to a JPEG in place (row 13). */
     fun applyColorFilter(jpeg: File, filter: ColorFilter): Boolean {
         if (filter == ColorFilter.NONE) return true
         if (filter == ColorFilter.GLOW) return applyGlowFilter(jpeg)
+        if (org.micam.lisa.nativelib.NativeKernels.isNativeAvailable) {
+            return runCatching {
+                val bmp = BitmapFactory.decodeFile(jpeg.absolutePath) ?: return false
+                val rgba = bitmapToRgba(bmp)
+                org.micam.lisa.nativelib.NativeKernels.colorFix(rgba, bmp.width, bmp.height, colorKind(filter))
+                val out = rgbaToBitmap(rgba, bmp.width, bmp.height)
+                val ok = out.compress(Bitmap.CompressFormat.JPEG, 92, FileOutputStream(jpeg))
+                bmp.recycle(); out.recycle()
+                ok
+            }.onFailure { Log.w(TAG, "native colorFix failed: ${it.message}") }.getOrDefault(false)
+        }
         return runCatching {
             val bmp = BitmapFactory.decodeFile(jpeg.absolutePath) ?: return false
             val pixels = IntArray(bmp.width * bmp.height)
@@ -71,7 +120,24 @@ object PostProcess {
     }
 
     /** Document scan enhancement in place (grayscale/contrast/binary). */
-    fun applyDocumentEnhance(jpeg: File, threshold: Int? = null): Boolean = runCatching {
+    fun applyDocumentEnhance(jpeg: File, threshold: Int? = null): Boolean {
+        if (org.micam.lisa.nativelib.NativeKernels.isNativeAvailable) {
+            return runCatching {
+                val bmp = BitmapFactory.decodeFile(jpeg.absolutePath) ?: return false
+                val rgba = bitmapToRgba(bmp)
+                org.micam.lisa.nativelib.NativeKernels.document(
+                    rgba, bmp.width, bmp.height, threshold ?: -1,
+                )
+                val out = rgbaToBitmap(rgba, bmp.width, bmp.height)
+                val ok = out.compress(Bitmap.CompressFormat.JPEG, 92, FileOutputStream(jpeg))
+                bmp.recycle(); out.recycle()
+                ok
+            }.onFailure { Log.w(TAG, "native document failed: ${it.message}") }.getOrDefault(false)
+        }
+        return applyDocumentEnhanceKotlin(jpeg, threshold)
+    }
+
+    private fun applyDocumentEnhanceKotlin(jpeg: File, threshold: Int? = null): Boolean = runCatching {
         val bmp = BitmapFactory.decodeFile(jpeg.absolutePath) ?: return false
         val pixels = IntArray(bmp.width * bmp.height)
         bmp.getPixels(pixels, 0, bmp.width, 0, 0, bmp.width, bmp.height)
@@ -108,7 +174,13 @@ object PostProcess {
         val smallHeight = (original.height.toFloat() * smallWidth / original.width)
             .toInt().coerceAtLeast(16)
         val small = Bitmap.createScaledBitmap(original, smallWidth, smallHeight, true)
-        val blurredSmall = boxBlur(small, radius = 3)
+        val blurredSmall = if (org.micam.lisa.nativelib.NativeKernels.isNativeAvailable) {
+            val rgba = bitmapToRgba(small)
+            org.micam.lisa.nativelib.NativeKernels.boxBlur(rgba, small.width, small.height, radius = 3)
+            rgbaToBitmap(rgba, small.width, small.height)
+        } else {
+            boxBlur(small, radius = 3)
+        }
         val blurred = Bitmap.createScaledBitmap(blurredSmall, original.width, original.height, true)
         small.recycle(); blurredSmall.recycle()
 

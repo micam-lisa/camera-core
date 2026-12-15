@@ -328,6 +328,15 @@ class CameraCore(private val context: Context) {
                 .get(CameraCharacteristics.LENS_FACING) == wantFacing
         }?.let { if (it !in ordered) ordered.add(it) }
         if (ordered.isEmpty()) ids.firstOrNull()?.let { ordered.add(it) }
+        // Proven-candidate fast path: skip ladder rungs that failed before.
+        val provenKey = "${config.facingBack}|${config.cameraId}"
+        provenCandidates[provenKey]?.let { proven ->
+            if (proven in ids && proven !in ordered) ordered.add(0, proven)
+            else if (proven in ordered) {
+                ordered.remove(proven)
+                ordered.add(0, proven)
+            }
+        }
         android.util.Log.i(TAG, "candidates for cameraId=${config.cameraId}: $ordered")
         return ordered
     }
@@ -361,6 +370,7 @@ class CameraCore(private val context: Context) {
         }
     }
 
+    private val provenCandidates = mutableMapOf<String, String>() // key -> cameraId that configured OK
     private var bindCandidates: List<String> = emptyList()
     private var bindCandidateIndex: Int = 0
 

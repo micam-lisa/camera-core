@@ -54,13 +54,21 @@ data class CamCapabilities(
 /** Probes all cameras via [CameraManager]. Cheap; call when binding a session. */
 object CapabilityProbe {
 
+    // Camera characteristics are static per device boot; probing all 8
+    // cameras (getOutputSizes IPC) is a measurable cold-start cost.
+    private val cache = LinkedHashMap<String, CamCapabilities>()
+
     fun probeAll(context: Context): List<CamCapabilities> {
+        if (cache.isNotEmpty()) return cache.values.toList()
         val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-        return manager.cameraIdList.mapNotNull { id ->
+        val probed = manager.cameraIdList.mapNotNull { id ->
             runCatching { probeOne(manager, id) }
                 .onFailure { Log.w(TAG, "probe failed for $id: ${it.message}") }
                 .getOrNull()
-        }.also { caps -> caps.forEach { Log.i(TAG, it.toString()) } }
+        }
+        probed.forEach { cache[it.cameraId] = it }
+        probed.forEach { Log.i(TAG, it.toString()) }
+        return probed
     }
 
     private fun probeOne(manager: CameraManager, id: String): CamCapabilities {
