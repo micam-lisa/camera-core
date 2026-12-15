@@ -743,6 +743,9 @@ class CameraCore(private val context: Context) {
         builder.addTarget(previewSurface)
         recorderTarget?.let { builder.addTarget(it) }
         stillTarget?.let { builder.addTarget(it) }
+        // Analysis surface MUST be a target or the reader never receives
+        // frames (face/barcode/gesture starved since introduction).
+        analysisReader?.surface?.let { builder.addTarget(it) }
         if (config.videoStabilizationMode >= 0) {
             builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, config.videoStabilizationMode)
         }
