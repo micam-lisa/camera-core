@@ -101,6 +101,16 @@ class CameraCore(private val context: Context) {
         lastLifecycleOwner = lifecycleOwner
         lastPreviewView = previewView
         lastConfig = config
+        if (ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            val err = SecurityException("CAMERA permission not granted")
+            Log.e(TAG, "bind rejected: CAMERA permission denied")
+            synchronized(captureQueue) { captureQueue.onBindingStarted() }
+            synchronized(captureQueue) { captureQueue.finishBinding() }
+            onError(err)
+            return
+        }
         synchronized(captureQueue) { captureQueue.onBindingStarted() }
         closeCameraLocked()
         if (!previewView.isAvailable) {
