@@ -278,7 +278,13 @@ class CameraCore(private val context: Context) {
         val previewSize = choosePreviewSize(
             map?.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty(),
         ) ?: android.util.Size(1280, 720)
-        surfaceTexture.setDefaultBufferSize(previewSize.width, previewSize.height)
+        val effectivePreviewSize =
+            if (recordingSurface != null && isConstrainedLens(characteristics)) {
+                android.util.Size(1280, 720)
+            } else {
+                previewSize
+            }
+        surfaceTexture.setDefaultBufferSize(effectivePreviewSize.width, effectivePreviewSize.height)
         previewSurface?.release()
         val pSurface = Surface(surfaceTexture)
         previewSurface = pSurface
@@ -315,7 +321,7 @@ class CameraCore(private val context: Context) {
         }, cameraHandler)
         imageReader = reader
 
-        Log.i(TAG, "session streams: cam=${device.id} preview=${previewSize.width}x${previewSize.height} still=${stillSize.width}x${stillSize.height} rec=${recordingSurface != null}")
+        Log.i(TAG, "session streams: cam=${device.id} preview=${effectivePreviewSize.width}x${effectivePreviewSize.height} still=${stillSize.width}x${stillSize.height} rec=${recordingSurface != null}")
         val surfaces = mutableListOf(pSurface, reader.surface)
         recordingSurface?.let { surfaces.add(it) }
 
@@ -383,7 +389,7 @@ class CameraCore(private val context: Context) {
             }
 
             override fun onConfigureFailed(session: CameraCaptureSession) {
-                Log.e(TAG, "session configure failed (still=${effectiveStill.width}x${effectiveStill.height} preview=${previewSize.width}x${previewSize.height})")
+                Log.e(TAG, "session configure failed (still=${effectiveStill.width}x${effectiveStill.height} preview=${effectivePreviewSize.width}x${effectivePreviewSize.height})")
                 if (!stillFallbackTried && effectiveStill.width > 1920) {
                     stillFallbackTried = true
                     Log.w(TAG, "retrying session with still 1920x1440")
@@ -937,8 +943,11 @@ class CameraCore(private val context: Context) {
         val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
         // Cap to encoder-validated sizes: the still picker may request
         // 3472x3472, which MediaRecorder.prepare() rejects on lisa.
+        val constrained = isConstrainedLens(characteristics)
+        val maxW = if (constrained) 1280 else 1920
+        val maxH = if (constrained) 960 else 1920
         val sizes = map?.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty()
-            .filter { it.width <= 1920 && it.height <= 1920 }
+            .filter { it.width <= maxW && it.height <= maxH }
         if (config.videoWidth != null && config.videoHeight != null && sizes.isNotEmpty()) {
             StillSizeSelector.clamp(config.videoWidth!!, config.videoHeight!!,
                 sizes.map { it.width to it.height })?.let { (w, h) -> return android.util.Size(w, h) }
@@ -952,6 +961,14 @@ class CameraCore(private val context: Context) {
      * (never clamp UP to multi-MP sizes — oversized preview + JPEG streams
      * make CamX reject the session, observed on lisa).
      */
+    /** Ultrawide/macro lenses reject large concurrent stream combos on CamX. */
+    private fun isConstrainedLens(characteristics: CameraCharacteristics): Boolean {
+        val focal = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+            ?.firstOrNull() ?: 0f
+        val minFocus = characteristics.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+        return focal in 0.1f..2.8f || minFocus >= 20f
+    }
+
     private fun choosePreviewSize(sizes: List<android.util.Size>): android.util.Size? {
         if (sizes.isEmpty()) return null
         val fitting = sizes.filter { it.width <= 1920 && it.height <= 1920 }
