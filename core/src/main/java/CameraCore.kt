@@ -396,7 +396,12 @@ class CameraCore(private val context: Context) {
         recordingSurface?.let { outputConfigs.add(oc(it, 3L)) } // USE_CASE_VIDEO_RECORD
         val sessionParams = runCatching {
             val b = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
-            b.set(CaptureRequest.CONTROL_OPERATION_MODE, config.sessionOperationMode)
+            // Vendor session-operation key (from HAL dump: com.xiaomi.sessionparams.operation,
+            // int32 tag 80910000) — the public CONTROL_OPERATION_MODE key is hidden.
+            b.set(
+                CaptureRequest.Key<Int>("com.xiaomi.sessionparams.operation", Int::class.java),
+                config.sessionOperationMode,
+            )
             b.build()
         }.getOrElse {
             Log.w(TAG, "vendor op-mode request build failed: ${it.message}")
