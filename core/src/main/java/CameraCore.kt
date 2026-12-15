@@ -65,6 +65,9 @@ class CameraCore(private val context: Context) {
     private var zoomRatio: Float = 1f
     private var aeExposureCompensation: Int = 0
     private var torchOn: Boolean = false
+    private var cropOffsetX: Float = 0f
+    private var cropOffsetY: Float = 0f
+    private var sensorActiveArray: android.graphics.Rect? = null
 
     private var cameraThread = HandlerThread("camera2-bg").apply { start() }
     private var cameraHandler = Handler(cameraThread.looper)
@@ -336,6 +339,7 @@ class CameraCore(private val context: Context) {
     ) {
         val device = cameraDevice ?: return
         val characteristics = cameraManager.getCameraCharacteristics(device.id)
+        sensorActiveArray = characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
         val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
 
         // Preview surface (create/reuse TextureView surface).
@@ -547,6 +551,23 @@ class CameraCore(private val context: Context) {
                     CaptureRequest.CONTROL_CAPTURE_INTENT_VIDEO_RECORD
                 else -> CaptureRequest.CONTROL_CAPTURE_INTENT_PREVIEW
             })
+        if (cropOffsetX != 0f || cropOffsetY != 0f) {
+            sensorActiveArray?.let { active ->
+                val cw = (active.width() * 0.92f).toInt().coerceAtLeast(2)
+                val ch = (active.height() * 0.92f).toInt().coerceAtLeast(2)
+                val cx = active.left + ((active.width() - cw) / 2f + cropOffsetX * active.width() * 0.04f).toInt()
+                val cy = active.top + ((active.height() - ch) / 2f + cropOffsetY * active.height() * 0.04f).toInt()
+                builder.set(
+                    CaptureRequest.SCALER_CROP_REGION,
+                    android.graphics.Rect(
+                        cx.coerceIn(active.left, active.right - cw),
+                        cy.coerceIn(active.top, active.bottom - ch),
+                        cx.coerceIn(active.left, active.right - cw) + cw,
+                        cy.coerceIn(active.top, active.bottom - ch) + ch,
+                    ),
+                )
+            }
+        }
         if (torchOn) {
             builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH)
         }
@@ -602,6 +623,18 @@ class CameraCore(private val context: Context) {
         val id = activeCameraId ?: return
         runCatching { cameraManager.setTorchMode(id, on) }
             .onFailure { Log.w(TAG, "setTorchMode failed: ${it.message}") }
+        applyRequestUpdate()
+    }
+
+    /**
+     * Software-EIS crop offset in [-1, 1] (fraction of compensation range).
+     * Applied via SCALER_CROP_REGION on the repeating request — this is what
+     * stabilizes the RECORDED stream under the gyro fallback (preview
+     * transform in the UI handles the viewfinder).
+     */
+    fun setCropOffset(fx: Float, fy: Float) {
+        cropOffsetX = fx.coerceIn(-1f, 1f)
+        cropOffsetY = fy.coerceIn(-1f, 1f)
         applyRequestUpdate()
     }
 
