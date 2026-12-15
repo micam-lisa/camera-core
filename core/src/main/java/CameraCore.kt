@@ -105,6 +105,16 @@ class CameraCore(private val context: Context) {
         lastLifecycleOwner = lifecycleOwner
         lastPreviewView = previewView
         lastConfig = config
+        synchronized(captureQueue) {
+            if (captureQueue.captureInFlight) {
+                // Rebinds abort in-flight stills on this HAL (session teardown
+                // kills the pending capture). Serialize: run this bind after
+                // the capture (and any queued captures) complete.
+                deferredBind = DeferredBind(lifecycleOwner, previewView, config, onReady, onError)
+                Log.i(TAG, "bind deferred until in-flight capture completes")
+                return
+            }
+        }
         if (ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) !=
             PackageManager.PERMISSION_GRANTED
         ) {
@@ -264,6 +274,29 @@ class CameraCore(private val context: Context) {
         if (ordered.isEmpty()) ids.firstOrNull()?.let { ordered.add(it) }
         android.util.Log.i(TAG, "candidates for cameraId=${config.cameraId}: $ordered")
         return ordered
+    }
+
+    private data class DeferredBind(
+        val lifecycleOwner: LifecycleOwner,
+        val previewView: TextureView,
+        val config: CoreConfig,
+        val onReady: () -> Unit,
+        val onError: (Throwable) -> Unit,
+    )
+
+    private var deferredBind: DeferredBind? = null
+
+    private fun maybeRunDeferredBind() {
+        synchronized(captureQueue) {
+            if (captureQueue.captureInFlight || captureQueue.pendingCount > 0) return
+            val pending = deferredBind ?: return
+            deferredBind = null
+            Log.i(TAG, "running deferred bind (capture idle)")
+            // Posted to main to keep bind() thread contract simple.
+            mainHandler.post {
+                bind(pending.lifecycleOwner, pending.previewView, pending.config, pending.onReady, pending.onError)
+            }
+        }
     }
 
     private var bindCandidates: List<String> = emptyList()
@@ -604,8 +637,18 @@ class CameraCore(private val context: Context) {
                 Log.e(TAG, "capture watchdog fired (no callback in ${CAPTURE_WATCHDOG_MS}ms): ${request.file.name}")
                 synchronized(captureQueue) { captureQueue.finishCapture() }
                 if (pendingGeneration == generation) pendingStill = null
-                request.onDone(null)
+                if (request.attempts < MAX_CAPTURE_RETRIES) {
+                    val retry = request.copy(attempts = request.attempts + 1)
+                    val requeued = synchronized(captureQueue) { captureQueue.enqueueFirst(retry) }
+                    Log.i(TAG, "watchdog retry ${retry.attempts}/$MAX_CAPTURE_RETRIES requeued=$requeued: ${request.file.name}")
+                    if (!requeued) request.onDone(null) else {
+                        mainHandler.postDelayed({ drainCaptureQueue() }, RETRY_DELAY_MS)
+                    }
+                } else {
+                    request.onDone(null)
+                }
                 drainCaptureQueue()
+                maybeRunDeferredBind()
             }
         }, CAPTURE_WATCHDOG_MS)
 
@@ -663,6 +706,7 @@ class CameraCore(private val context: Context) {
             pendingStill = null
             request.onDone(file)
             drainCaptureQueue()
+            maybeRunDeferredBind()
         }
     }
 
@@ -683,6 +727,7 @@ class CameraCore(private val context: Context) {
                 request.onDone(null)
             }
             drainCaptureQueue()
+            maybeRunDeferredBind()
         }
     }
 
