@@ -66,6 +66,7 @@ class CameraCore(private val context: Context) {
     private var aeExposureCompensation: Int = 0
     private var torchOn: Boolean = false
     private var cropOffsetX: Float = 0f
+    private var afRegion: android.graphics.Rect? = null
     private var cropOffsetY: Float = 0f
     private var sensorActiveArray: android.graphics.Rect? = null
     private var cachedSensorOrientation: Int = 90
@@ -665,6 +666,17 @@ class CameraCore(private val context: Context) {
             builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
             builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, d)
         }
+        afRegion?.let { region ->
+            // TrackFocus: face-driven AF region (stock ComponentConfigTrackFocus
+            // equivalent at the app layer via CONTROL_AF_REGIONS).
+            builder.set(
+                CaptureRequest.CONTROL_AF_REGIONS,
+                arrayOf(MeteringRectangle(region, 800)),
+            )
+            if (config.manualFocusDistance == null) {
+                builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
+            }
+        }
         config.videoFps?.let { fps ->
             bestFpsRange(device.id, fps)?.let { range ->
                 builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range)
@@ -765,6 +777,16 @@ class CameraCore(private val context: Context) {
      * stabilizes the RECORDED stream under the gyro fallback (preview
      * transform in the UI handles the viewfinder).
      */
+    /**
+     * Set the AF metering region (sensor coords) for face-track focus.
+     * Pass null to clear. Rebuilds the repeating request.
+     */
+    fun setAfRegion(rect: android.graphics.Rect?) {
+        afRegion = rect
+        applyRequestUpdate()
+        VerboseLog.i(TAG, "AF region set: $rect")
+    }
+
     fun setCropOffset(fx: Float, fy: Float) {
         cropOffsetX = fx.coerceIn(-1f, 1f)
         cropOffsetY = fy.coerceIn(-1f, 1f)
