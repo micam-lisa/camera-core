@@ -195,7 +195,7 @@ class CameraCore(private val context: Context) {
 
         // Preview surface (create/reuse TextureView surface).
         val surfaceTexture = previewView.surfaceTexture ?:
-            SurfaceTexture(0).also { previewView.surfaceTexture = it }
+            SurfaceTexture(0).also { previewView.setSurfaceTexture(it) }
         val previewSize = chooseSize(
             map?.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty(),
             config.jpegWidth ?: 1920, config.jpegHeight ?: 1080,
@@ -265,7 +265,7 @@ class CameraCore(private val context: Context) {
 
         val sessionConfig = SessionConfiguration(
             SessionConfiguration.SESSION_REGULAR,
-            surfaces,
+            surfaces.map { android.hardware.camera2.params.OutputConfiguration(it) },
             mainExecutor,
             object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(session: CameraCaptureSession) {
@@ -311,9 +311,9 @@ class CameraCore(private val context: Context) {
         forRecording: Boolean,
     ): CaptureRequest.Builder {
         val template = if (forRecording) {
-            CaptureRequest.TEMPLATE_RECORD
+            CameraDevice.TEMPLATE_RECORD
         } else {
-            CaptureRequest.TEMPLATE_PREVIEW
+            CameraDevice.TEMPLATE_PREVIEW
         }
         val builder = device.createCaptureRequest(template)
         if (config.videoStabilizationMode >= 0) {
@@ -670,7 +670,7 @@ class CameraCore(private val context: Context) {
         file.parentFile?.mkdirs()
         recordingFile = file
         val recorder = MediaRecorder().apply {
-            setCamera(device)
+            // No setCamera(): Camera2 session drives the recorder surface directly.
             if (withAudio &&
                 ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) ==
                 PackageManager.PERMISSION_GRANTED
@@ -759,7 +759,7 @@ class CameraCore(private val context: Context) {
     // -- sizing helpers ---------------------------------------------------------
 
     private fun chooseStillSize(config: CoreConfig, characteristics: CameraCharacteristics): android.util.Size {
-        val advertised = advertisedJpegSizes(characteristics)
+        val advertised = advertisedJpegSizes(characteristics).map { it.width to it.height }
         val wantW = config.jpegWidth
         val wantH = config.jpegHeight
         if (wantW != null && wantH != null && advertised.isNotEmpty()) {
@@ -767,7 +767,8 @@ class CameraCore(private val context: Context) {
                 return android.util.Size(w, h)
             }
         }
-        return advertised.maxByOrNull { it.width.toLong() * it.height }
+        val best = advertised.maxByOrNull { it.first.toLong() * it.second }
+        return best?.let { android.util.Size(it.first, it.second) }
             ?: android.util.Size(1920, 1440)
     }
 
