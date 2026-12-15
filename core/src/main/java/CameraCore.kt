@@ -152,7 +152,9 @@ class CameraCore(private val context: Context) {
         stillFallbackTried = false
         bindCandidates = resolveCandidates(config)
         bindCandidateIndex = 0
-        closeCameraLocked()
+        // closeCameraLocked() can block (session teardown binder calls);
+        // never run it on the caller's (main) thread — ANR observed on lisa.
+        cameraHandler.post { closeCameraLocked() }
         if (!previewView.isAvailable) {
             // Defer open until the TextureView surface exists (first frames).
             previewView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
@@ -458,19 +460,18 @@ class CameraCore(private val context: Context) {
             faceAnalyzer?.close()
             val fa = FaceAnalyzer { rect, smile, iw, ih -> onFace?.invoke(rect, smile, iw, ih) }
             faceAnalyzer = fa
-            if (fa.isAvailable) {
-                val ar = ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 2)
-                ar.setOnImageAvailableListener({ r ->
-                    val image = r.acquireLatestImage()
-                    if (image != null) {
-                        fa.analyze(image, 0)
-                    }
-                }, cameraHandler)
-                analysisReader = ar
-                surfaces.add(ar.surface)
-            } else {
-                Log.w(TAG, "face analysis unavailable (ML Kit); continuing without")
-            }
+            // Attach unconditionally: ML Kit initializes lazily on first
+            // frame (camera thread); isAvailable is false until then.
+            val ar = ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 2)
+            ar.setOnImageAvailableListener({ r ->
+                val image = r.acquireLatestImage()
+                if (image != null) {
+                    fa.analyze(image, 0)
+                }
+            }, cameraHandler)
+            analysisReader = ar
+            surfaces.add(ar.surface)
+            Log.i(TAG, "face analysis attached (lazy ML Kit init)")
         }
 
         // Legacy session API: this CamX HAL (chi-cdk from the Android 14 era

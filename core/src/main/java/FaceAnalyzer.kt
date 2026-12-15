@@ -17,21 +17,36 @@ class FaceAnalyzer(
     private val onFace: (boundingBox: Rect, smilingProbability: Float, imageWidth: Int, imageHeight: Int) -> Unit,
 ) {
 
-    private val detector = runCatching {
-        FaceDetection.getClient(
-            FaceDetectorOptions.Builder()
-                .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
-                .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_NONE)
-                .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
-                .build(),
-        )
-    }.onFailure { Log.w(TAG, "face detector unavailable: ${it.message}") }.getOrNull()
+    // Lazy: getClient() can block (Dynamite load) — never run it on the
+    // main thread or during session setup. First analyze() call (camera
+    // thread) initializes; until then frames are dropped.
+    @Volatile private var detector: com.google.mlkit.vision.face.FaceDetector? = null
+    @Volatile private var initTried = false
 
     val isAvailable: Boolean get() = detector != null
 
+    private fun detectorOrNull(): com.google.mlkit.vision.face.FaceDetector? {
+        if (detector != null || initTried) return detector
+        synchronized(this) {
+            if (detector == null && !initTried) {
+                initTried = true
+                detector = runCatching {
+                    FaceDetection.getClient(
+                        FaceDetectorOptions.Builder()
+                            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+                            .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_NONE)
+                            .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
+                            .build(),
+                    )
+                }.onFailure { Log.w(TAG, "face detector unavailable: ${it.message}") }.getOrNull()
+            }
+        }
+        return detector
+    }
+
     @SuppressLint("UnsafeOptInUsageError")
     fun analyze(image: Image, rotationDegrees: Int) {
-        val det = detector
+        val det = detectorOrNull()
         if (det == null) {
             image.close()
             return
