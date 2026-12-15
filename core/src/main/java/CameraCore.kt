@@ -92,7 +92,7 @@ class CameraCore(private val context: Context) {
 
     // Runtime CAMERA guard at entry (checkSelfPermission + SecurityException
     // handling); SuppressLint only for the detector's lambda limitation.
-    @androidx.annotation.SuppressLint("MissingPermission")
+    @android.annotation.SuppressLint("MissingPermission")
     @androidx.annotation.RequiresPermission(android.Manifest.permission.CAMERA)
     fun bind(
         lifecycleOwner: LifecycleOwner,
