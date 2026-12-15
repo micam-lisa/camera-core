@@ -390,7 +390,7 @@ class CameraCore(private val context: Context) {
         }, cameraHandler)
         imageReader = reader
 
-        VerboseLog.i(TAG, "createSession surfaces=${surfaces.size} constrained=${isConstrainedLens(characteristics)} mode=${config.mode} eisMode=${config.videoStabilizationMode}")
+        VerboseLog.i(TAG, "createSession constrained=${isConstrainedLens(characteristics)} mode=${config.mode} eisMode=${config.videoStabilizationMode}")
         Log.i(TAG, "session streams: cam=${device.id} preview=${effectivePreviewSize.width}x${effectivePreviewSize.height} still=${stillSize.width}x${stillSize.height} rec=${recordingSurface != null}")
         val surfaces = mutableListOf(pSurface, reader.surface)
         recordingSurface?.let { surfaces.add(it) }

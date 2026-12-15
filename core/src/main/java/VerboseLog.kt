@@ -5,7 +5,7 @@ import android.util.Log
 /**
  * Maximum-verbosity logging for micam-lisa camera apps.
  *
- * Enabled by default in debug builds (our CI APKs); toggle at runtime via
+ * Enabled by default (debug-first project); toggle at runtime via
  * adb: `am start --es cmd verbose --ez on true|false` (MainActivity wires
  * this to [setEnabled]). Every call site is a one-liner `VerboseLog.i(...)`
  * / `VerboseLog.d(...)`; when disabled the cost is a volatile read.
@@ -17,7 +17,7 @@ import android.util.Log
 object VerboseLog {
 
     @Volatile
-    var enabled: Boolean = BuildConfig.DEBUG
+    var enabled: Boolean = true // debug-first project; toggle via adb cmd verbose
 
     fun setEnabled(on: Boolean) {
         enabled = on
