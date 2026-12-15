@@ -198,22 +198,62 @@ object PostProcess {
         return (0xFF shl 24) or (r shl 16) or (g shl 8) or bl
     }
 
-    /** Mean-stack frame files into [outJpeg] (MFNR-lite, static scene). */
+    /**
+     * Mean-stack frame files into [outJpeg] (MFNR-lite, static scene).
+     * Streams one frame at a time with a per-channel Int accumulator at
+     * <= [MAX_STACK_WIDTH] px wide — holding 8 full-res frames in memory
+     * OOMs on lisa (observed 2026-12-15: merge failed, single frame fell back).
+     */
     fun averageStackFiles(frames: List<File>, outJpeg: File): Boolean = runCatching {
-        val bitmaps = frames.mapNotNull { BitmapFactory.decodeFile(it.absolutePath) }
-        require(bitmaps.isNotEmpty()) { "no decodable frames" }
-        val w = bitmaps.first().width; val h = bitmaps.first().height
-        val arrays = bitmaps.map { bmp ->
-            val px = IntArray(w * h)
-            bmp.getPixels(px, 0, w, 0, 0, w, h)
-            px
+        require(frames.isNotEmpty()) { "no frames" }
+        var acc: IntArray? = null
+        var width = 0; var height = 0; var count = 0
+        for (f in frames) {
+            val bmp = BitmapFactory.decodeFile(f.absolutePath) ?: continue
+            val scale = MAX_STACK_WIDTH.toFloat() / bmp.width.coerceAtLeast(1)
+            val scaled = if (scale < 1f) {
+                Bitmap.createScaledBitmap(
+                    bmp,
+                    (bmp.width * scale).toInt().coerceAtLeast(1),
+                    (bmp.height * scale).toInt().coerceAtLeast(1),
+                    true,
+                )
+            } else {
+                bmp
+            }
+            if (acc == null) {
+                width = scaled.width; height = scaled.height
+                acc = IntArray(width * height * 3)
+            }
+            if (scaled.width == width && scaled.height == height) {
+                val px = IntArray(width * height)
+                scaled.getPixels(px, 0, width, 0, 0, width, height)
+                for (i in px.indices) {
+                    acc[i * 3] += (px[i] shr 16) and 0xFF
+                    acc[i * 3 + 1] += (px[i] shr 8) and 0xFF
+                    acc[i * 3 + 2] += px[i] and 0xFF
+                }
+                count++
+            }
+            if (scaled !== bmp) scaled.recycle()
+            bmp.recycle()
         }
-        val merged = HdrAndStack.averageStack(arrays)
-        val out = Bitmap.createBitmap(merged, w, h, Bitmap.Config.ARGB_8888)
+        val sums = acc ?: return false
+        require(count >= 2) { "need >=2 decodable frames, got $count" }
+        val outPx = IntArray(width * height)
+        for (i in outPx.indices) {
+            outPx[i] = (0xFF shl 24) or
+                ((sums[i * 3] / count) shl 16) or
+                ((sums[i * 3 + 1] / count) shl 8) or
+                (sums[i * 3 + 2] / count)
+        }
+        val out = Bitmap.createBitmap(outPx, width, height, Bitmap.Config.ARGB_8888)
         val ok = out.compress(Bitmap.CompressFormat.JPEG, 92, FileOutputStream(outJpeg))
-        bitmaps.forEach { it.recycle() }; out.recycle()
+        out.recycle()
         ok
     }.onFailure { Log.w(TAG, "average stack failed: ${it.message}") }.getOrDefault(false)
+
+    private const val MAX_STACK_WIDTH = 1920
 
     /** Merge −2/0/+2 EV bracket files into [outJpeg] (app-layer HDR). */
     fun mergeHdrFiles(brackets: List<File>, outJpeg: File): Boolean = runCatching {

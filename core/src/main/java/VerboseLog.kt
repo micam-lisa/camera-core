@@ -19,7 +19,7 @@ object VerboseLog {
     @Volatile
     var enabled: Boolean = true // debug-first project; toggle via adb cmd verbose
 
-    fun setEnabled(on: Boolean) {
+    fun setVerboseEnabled(on: Boolean) {
         enabled = on
         Log.i(TAG, "verbose logging ${if (on) "ENABLED" else "DISABLED"}")
     }
