@@ -237,12 +237,10 @@ class CameraCore(private val context: Context) {
                 ),
             )
         }.getOrNull()
-        // Prefer the triple logical (type 7, physicalIds [0,3,2] on lisa —
-        // from adb-root HAL dump 2026-12-15), then any logical-multi camera.
+        // Prefer the first logical-multi camera (dual logical id4 on lisa —
+        // proven to configure with preview+JPEG; the type-7 triple logical
+        // id6 rejects the same combos, kept only as a later candidate).
         val logical = ids.firstOrNull { id ->
-            val ch = cameraManager.getCameraCharacteristics(id)
-            ch.get(CameraCharacteristics.LENS_FACING) == wantFacing && logicalType(id) == 7.toByte()
-        } ?: ids.firstOrNull { id ->
             val ch = cameraManager.getCameraCharacteristics(id)
             ch.get(CameraCharacteristics.LENS_FACING) == wantFacing &&
                 (ch.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
@@ -255,6 +253,10 @@ class CameraCore(private val context: Context) {
         }
         logical?.let { ordered.add(it) }
         requested?.let { if (it !in ordered) ordered.add(it) }
+        ids.firstOrNull { id ->
+            val ch = cameraManager.getCameraCharacteristics(id)
+            ch.get(CameraCharacteristics.LENS_FACING) == wantFacing && logicalType(id) == 7.toByte()
+        }?.let { if (it !in ordered) ordered.add(it) }
         ids.firstOrNull { id ->
             cameraManager.getCameraCharacteristics(id)
                 .get(CameraCharacteristics.LENS_FACING) == wantFacing
