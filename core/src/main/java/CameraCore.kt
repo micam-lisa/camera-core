@@ -229,7 +229,20 @@ class CameraCore(private val context: Context) {
             cameraManager.getCameraCharacteristics(id)
                 .get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
                 ?.firstOrNull() ?: 0f
+        fun logicalType(id: String): Byte? = runCatching {
+            cameraManager.getCameraCharacteristics(id).get(
+                CameraCharacteristics.Key(
+                    "org.codeaurora.qcamera3.logicalCameraType.logical_camera_type",
+                    Byte::class.java,
+                ),
+            )
+        }.getOrNull()
+        // Prefer the triple logical (type 7, physicalIds [0,3,2] on lisa —
+        // from adb-root HAL dump 2026-12-15), then any logical-multi camera.
         val logical = ids.firstOrNull { id ->
+            val ch = cameraManager.getCameraCharacteristics(id)
+            ch.get(CameraCharacteristics.LENS_FACING) == wantFacing && logicalType(id) == 7.toByte()
+        } ?: ids.firstOrNull { id ->
             val ch = cameraManager.getCameraCharacteristics(id)
             ch.get(CameraCharacteristics.LENS_FACING) == wantFacing &&
                 (ch.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
