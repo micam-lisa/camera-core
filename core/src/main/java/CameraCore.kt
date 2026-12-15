@@ -157,6 +157,7 @@ class CameraCore(private val context: Context) {
         }
         synchronized(captureQueue) { captureQueue.onBindingStarted() }
         stillFallbackTried = false
+        vendorSessionFailed = false
         bindCandidates = resolveCandidates(config)
         bindCandidateIndex = 0
         // closeCameraLocked() can block (session teardown binder calls);
@@ -364,6 +365,77 @@ class CameraCore(private val context: Context) {
     private var bindCandidateIndex: Int = 0
 
     private var stillFallbackTried = false
+    private var vendorSessionFailed = false
+
+    /**
+     * Attempt a SessionConfiguration with vendor operation-mode parameters
+     * (GCam-recovered CamX HSR session ids). Returns true when the session
+     * creation was issued; onConfigureFailed there retries via legacy.
+     */
+    @androidx.annotation.RequiresApi(android.os.Build.VERSION_CODES.TIRAMISU)
+    private fun tryCreateVendorSession(
+        config: CoreConfig,
+        device: CameraDevice,
+        surfaces: List<Surface>,
+        previewSurfaceLocal: Surface,
+        stillReader: ImageReader,
+        recordingSurface: Surface?,
+        onReady: () -> Unit,
+        onError: (Throwable) -> Unit,
+        previewView: TextureView,
+    ): Boolean {
+        fun oc(surface: Surface, useCase: Long): android.hardware.camera2.params.OutputConfiguration {
+            val conf = android.hardware.camera2.params.OutputConfiguration(surface)
+            conf.setStreamUseCase(useCase)
+            return conf
+        }
+        val outputConfigs = mutableListOf<android.hardware.camera2.params.OutputConfiguration>()
+        outputConfigs.add(oc(previewSurfaceLocal, 1L)) // USE_CASE_PREVIEW
+        outputConfigs.add(oc(stillReader.surface, 2L)) // USE_CASE_STILL_CAPTURE
+        analysisReader?.let { outputConfigs.add(oc(it.surface, 1L)) }
+        recordingSurface?.let { outputConfigs.add(oc(it, 3L)) } // USE_CASE_VIDEO_RECORD
+        val sessionParams = runCatching {
+            val b = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
+            b.set(CaptureRequest.CONTROL_OPERATION_MODE, config.sessionOperationMode)
+            b.build()
+        }.getOrElse {
+            Log.w(TAG, "vendor op-mode request build failed: ${it.message}")
+            return false
+        }
+        val sessionConfig = android.hardware.camera2.params.SessionConfiguration(
+            android.hardware.camera2.params.SessionConfiguration.SESSION_REGULAR,
+            outputConfigs,
+            mainExecutor,
+            object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(session: CameraCaptureSession) {
+                    captureSession = session
+                    runCatching {
+                        val builder = buildRequest(config, device, previewSurfaceLocal, recordingSurface != null, recorderTarget = recordingSurface)
+                        currentRequestBuilder = builder
+                        session.setRepeatingRequest(builder.build(), null, cameraHandler)
+                        Log.i(TAG, "prepared VENDOR session opMode=${config.sessionOperationMode} cam=${device.id}")
+                    }.onFailure { Log.e(TAG, "vendor start preview failed", it) }
+                    synchronized(captureQueue) { captureQueue.finishBinding() }
+                    runCatching { onReady() }.onFailure { Log.e(TAG, "onReady callback failed", it) }
+                    drainCaptureQueue()
+                }
+                override fun onConfigureFailed(session: CameraCaptureSession) {
+                    Log.e(TAG, "vendor session configure failed (opMode=${config.sessionOperationMode}); legacy fallback")
+                    vendorSessionFailed = true
+                    createSession(config, previewView, onReady, onError, recordingSurface)
+                }
+            },
+        )
+        sessionConfig.setSessionParameters(sessionParams)
+        return runCatching {
+            device.createCaptureSession(sessionConfig)
+            Log.i(TAG, "vendor session creation issued opMode=${config.sessionOperationMode}")
+            true
+        }.onFailure {
+            Log.w(TAG, "vendor session creation failed: ${it.message}")
+        }.getOrDefault(false)
+    }
+
 
     @android.annotation.SuppressLint("MissingPermission")
     private fun createSession(
@@ -493,6 +565,20 @@ class CameraCore(private val context: Context) {
             analysisReader = ar
             surfaces.add(ar.surface)
             Log.i(TAG, "face analysis attached (lazy ML Kit init)")
+        }
+
+        // Vendor session-operation-mode path (HSR experiment): when the
+        // config requests one, try SessionConfiguration + session parameters
+        // first; any failure falls back to the legacy path below.
+        if (config.sessionOperationMode != 0 && !vendorSessionFailed &&
+            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
+        ) {
+            val vendorOk = tryCreateVendorSession(
+                config, device, surfaces, pSurface, reader, recordingSurface,
+                onReady, onError, previewView,
+            )
+            if (vendorOk) return
+            Log.w(TAG, "vendor session setup failed; legacy fallback")
         }
 
         // Legacy session API: this CamX HAL (chi-cdk from the Android 14 era

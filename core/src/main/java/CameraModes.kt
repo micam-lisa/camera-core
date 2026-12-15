@@ -51,4 +51,11 @@ data class CoreConfig(
     val exposureCompensation: Int = 0,
     /** Request HEIC stills when advertised (falls back to JPEG with a log). */
     val useHeic: Boolean = false,
+    /**
+     * Vendor session operation mode (e.g. CamX HSR session ids recovered
+     * from GCam configs: 61448). 0 = legacy session (default). When set, the
+     * session is created via SessionConfiguration + session parameters;
+     * configure failure falls back to the legacy path automatically.
+     */
+    val sessionOperationMode: Int = 0,
 )
