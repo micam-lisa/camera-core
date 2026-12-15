@@ -351,7 +351,7 @@ class CameraCore(private val context: Context) {
             override fun onConfigured(session: CameraCaptureSession) {
                 captureSession = session
                 runCatching {
-                    val builder = buildRequest(config, device, pSurface, recordingSurface != null)
+                    val builder = buildRequest(config, device, pSurface, recordingSurface != null, recorderTarget = recordingSurface)
                     currentRequestBuilder = builder
                     session.setRepeatingRequest(builder.build(), null, cameraHandler)
                     Log.i(TAG, "prepared session mode=${config.mode} cam=${device.id}")
@@ -405,15 +405,22 @@ class CameraCore(private val context: Context) {
     private fun buildRequest(
         config: CoreConfig,
         device: CameraDevice,
-        @Suppress("UNUSED_PARAMETER") previewSurface: Surface,
+        previewSurface: Surface,
         forRecording: Boolean,
+        stillTarget: Surface? = null,
+        recorderTarget: Surface? = null,
     ): CaptureRequest.Builder {
-        val template = if (forRecording) {
-            CameraDevice.TEMPLATE_RECORD
-        } else {
-            CameraDevice.TEMPLATE_PREVIEW
+        val template = when {
+            stillTarget != null -> CameraDevice.TEMPLATE_STILL_CAPTURE
+            forRecording -> CameraDevice.TEMPLATE_RECORD
+            else -> CameraDevice.TEMPLATE_PREVIEW
         }
         val builder = device.createCaptureRequest(template)
+        // Every request needs at least one Surface target (framework throws
+        // IllegalArgumentException otherwise — observed on lisa 2026-12-15).
+        builder.addTarget(previewSurface)
+        recorderTarget?.let { builder.addTarget(it) }
+        stillTarget?.let { builder.addTarget(it) }
         if (config.videoStabilizationMode >= 0) {
             builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, config.videoStabilizationMode)
         }
@@ -458,7 +465,7 @@ class CameraCore(private val context: Context) {
         val device = cameraDevice ?: return
         val surface = previewSurface ?: return
         runCatching {
-            val builder = buildRequest(config, device, surface, mediaRecorder != null)
+            val builder = buildRequest(config, device, surface, mediaRecorder != null, recorderTarget = mediaRecorder?.surface)
             currentRequestBuilder = builder
             session.setRepeatingRequest(builder.build(), null, cameraHandler)
         }.onFailure { Log.w(TAG, "request update failed: ${it.message}") }
@@ -574,7 +581,7 @@ class CameraCore(private val context: Context) {
             return
         }
         val config = lastConfig ?: CoreConfig(cameraId = activeCameraId)
-        val builder = buildRequest(config, device, previewSurface ?: Surface(SurfaceTexture(0)), false)
+        val builder = buildRequest(config, device, previewSurface ?: Surface(SurfaceTexture(0)), false, stillTarget = imageReader?.surface)
         // Still capture template overrides for JPEG quality/orientation.
         builder.set(CaptureRequest.JPEG_QUALITY, 95.toByte())
         builder.set(CaptureRequest.JPEG_ORIENTATION, 0)
