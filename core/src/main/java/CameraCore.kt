@@ -721,9 +721,22 @@ class CameraCore(private val context: Context) {
         val device = cameraDevice
         val session = captureSession
         if (device == null || session == null) {
+            // Bind still in flight (candidate ladder can take seconds on
+            // lisa): requeue like other not-active errors instead of dropping.
             synchronized(captureQueue) { captureQueue.finishCapture() }
             Log.w(TAG, "capture executed with no bound session: ${request.file.name}")
-            mainHandler.post { request.onDone(null) }
+            if (request.attempts < MAX_CAPTURE_RETRIES) {
+                val retry = request.copy(attempts = request.attempts + 1)
+                val requeued = synchronized(captureQueue) { captureQueue.enqueueFirst(retry) }
+                Log.i(TAG, "null-session retry ${retry.attempts}/$MAX_CAPTURE_RETRIES requeued=$requeued: ${request.file.name}")
+                if (requeued) {
+                    mainHandler.postDelayed({ drainCaptureQueue() }, RETRY_DELAY_MS)
+                } else {
+                    mainHandler.post { request.onDone(null) }
+                }
+            } else {
+                mainHandler.post { request.onDone(null) }
+            }
             drainCaptureQueue()
             return
         }
