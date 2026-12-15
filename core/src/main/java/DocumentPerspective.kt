@@ -59,8 +59,12 @@ object DocumentPerspective {
         }
         if (!found) return null
         val q = Quad(tl[0], tl[1], tr[0], tr[1], br[0], br[1], bl[0], bl[1])
-        val area2 = abs(q.x1 * q.y3 - q.x3 * q.y1)
-        if (area2 < width * height / 20) return null // implausibly small
+        // Shoelace quad area; reject implausibly small masks.
+        val areaTwice = abs(
+            (q.x1 * q.y2 - q.x2 * q.y1) + (q.x2 * q.y3 - q.x3 * q.y2) +
+                (q.x3 * q.y4 - q.x4 * q.y3) + (q.x4 * q.y1 - q.x1 * q.y4),
+        )
+        if (areaTwice < width * height / 10) return null
         return q
     }
 
