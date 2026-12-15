@@ -911,14 +911,15 @@ class CameraCore(private val context: Context) {
     private fun chooseVideoSize(config: CoreConfig, cameraId: String): android.util.Size {
         val characteristics = cameraManager.getCameraCharacteristics(cameraId)
         val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        // Cap to encoder-validated sizes: the still picker may request
+        // 3472x3472, which MediaRecorder.prepare() rejects on lisa.
         val sizes = map?.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty()
-        if (config.videoWidth != null && config.videoHeight != null) {
+            .filter { it.width <= 1920 && it.height <= 1920 }
+        if (config.videoWidth != null && config.videoHeight != null && sizes.isNotEmpty()) {
             StillSizeSelector.clamp(config.videoWidth!!, config.videoHeight!!,
                 sizes.map { it.width to it.height })?.let { (w, h) -> return android.util.Size(w, h) }
         }
-        return sizes.filter { it.width <= 1920 }
-            .maxByOrNull { it.width.toLong() * it.height }
-            ?: sizes.maxByOrNull { it.width.toLong() * it.height }
+        return sizes.maxByOrNull { it.width.toLong() * it.height }
             ?: android.util.Size(1280, 720)
     }
 
