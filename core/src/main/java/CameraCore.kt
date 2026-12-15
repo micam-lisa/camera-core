@@ -160,6 +160,7 @@ class CameraCore(private val context: Context) {
         }
     }
 
+    @android.annotation.SuppressLint("MissingPermission")
     @androidx.annotation.RequiresPermission(android.Manifest.permission.CAMERA)
     private fun openCameraInternal(
         config: CoreConfig,
