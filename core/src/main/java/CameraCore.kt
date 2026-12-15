@@ -255,6 +255,7 @@ class CameraCore(private val context: Context) {
 
     private var stillFallbackTried = false
 
+    @android.annotation.SuppressLint("MissingPermission")
     private fun createSession(
         config: CoreConfig,
         previewView: TextureView,
