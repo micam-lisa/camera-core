@@ -358,12 +358,14 @@ class CameraCore(private val context: Context) {
         val previewSize = choosePreviewSize(
             map?.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty(),
         ) ?: android.util.Size(1280, 720)
-        val effectivePreviewSize =
-            if (recordingSurface != null && isConstrainedLens(characteristics)) {
+        val effectivePreviewSize = when {
+            recordingSurface != null && isConstrainedLens(characteristics) ->
                 android.util.Size(1280, 720)
-            } else {
-                previewSize
-            }
+            // Front sessions reject 1920x1440 preview + large JPEG combos
+            // intermittently on lisa CamX (configure failures 2026-12-15).
+            !config.facingBack -> android.util.Size(1280, 960)
+            else -> previewSize
+        }
         surfaceTexture.setDefaultBufferSize(effectivePreviewSize.width, effectivePreviewSize.height)
         previewSurface?.release()
         val pSurface = Surface(surfaceTexture)
@@ -383,7 +385,12 @@ class CameraCore(private val context: Context) {
             ImageFormat.JPEG
         }
         activeReaderFormat = readerFormat
-        val effectiveStill = stillOverride ?: stillSize
+        val effectiveStill = when {
+            stillOverride != null -> stillOverride
+            !config.facingBack && stillSize.width > 1920 ->
+                android.util.Size(1920, 1440)
+            else -> stillSize
+        }
         val reader = ImageReader.newInstance(effectiveStill.width, effectiveStill.height, readerFormat, 2)
         reader.setOnImageAvailableListener({ r ->
             val image = r.acquireLatestImage() ?: return@setOnImageAvailableListener
