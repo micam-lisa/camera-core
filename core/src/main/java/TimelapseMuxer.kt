@@ -24,6 +24,7 @@ object TimelapseMuxer {
     private const val MAX_H = 1080
 
     fun muxFrames(frames: List<File>, outMp4: File, fps: Int = 30): Boolean {
+        VerboseLog.d(TAG, "mux start frames=${frames.size} fps=$fps out=${outMp4.absolutePath}")
         if (frames.size < 2) return false
         val first = BitmapFactory.decodeFile(frames.first().absolutePath) ?: return false
         val scale = minOf(
@@ -149,6 +150,8 @@ object TimelapseMuxer {
             muxed && outMp4.exists() && outMp4.length() > 0
         }.onFailure {
             Log.e(TAG, "timelapse mux failed", it)
+        }.also { r ->
+            VerboseLog.d(TAG, "mux done ok=${r.getOrNull() == true} frames=${frames.size} outBytes=${outMp4.length()}")
         }.also {
             runCatching { encoder?.release() }
             runCatching { muxer?.release() }

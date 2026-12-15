@@ -24,7 +24,7 @@ class BarcodeAnalyzer(
             .addOnSuccessListener { barcodes ->
                 for (barcode in barcodes) {
                     barcode.rawValue?.let { value ->
-                        Log.i(TAG, "barcode: $value")
+                        VerboseLog.i(TAG, "barcode: $value")
                         onBarcode(value)
                     }
                 }

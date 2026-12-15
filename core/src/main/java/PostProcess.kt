@@ -52,7 +52,9 @@ object PostProcess {
         val ok = bmp.compress(Bitmap.CompressFormat.JPEG, 92, FileOutputStream(jpeg))
         bmp.recycle()
         ok
-    }.onFailure { Log.w(TAG, "glow filter failed: ${it.message}") }.getOrDefault(false)
+    }.onFailure { Log.w(TAG, "glow filter failed: ${it.message}") }
+        .also { r -> VerboseLog.d(TAG, "op=glow ok=${r.getOrNull() == true} file=${jpeg.name}") }
+        .getOrDefault(false)
 
 
     // -- native-linked conversions (micam-native kernels with Kotlin fallback) --
@@ -105,7 +107,9 @@ object PostProcess {
                 val ok = out.compress(Bitmap.CompressFormat.JPEG, 92, FileOutputStream(jpeg))
                 bmp.recycle(); out.recycle()
                 ok
-            }.onFailure { Log.w(TAG, "native colorFix failed: ${it.message}") }.getOrDefault(false)
+            }.onFailure { Log.w(TAG, "native colorFix failed: ${it.message}") }
+                .also { r -> VerboseLog.d(TAG, "op=colorFix-native ok=${r.getOrNull() == true} filter=$filter file=${jpeg.name}") }
+                .getOrDefault(false)
         }
         return runCatching {
             val bmp = BitmapFactory.decodeFile(jpeg.absolutePath) ?: return false
@@ -116,7 +120,9 @@ object PostProcess {
             val ok = bmp.compress(Bitmap.CompressFormat.JPEG, 92, FileOutputStream(jpeg))
             bmp.recycle()
             ok
-        }.onFailure { Log.w(TAG, "color filter failed: ${it.message}") }.getOrDefault(false)
+        }.onFailure { Log.w(TAG, "color filter failed: ${it.message}") }
+            .also { r -> VerboseLog.d(TAG, "op=colorFix-kotlin ok=${r.getOrNull() == true} filter=$filter file=${jpeg.name}") }
+            .getOrDefault(false)
     }
 
     /** Document scan enhancement in place (grayscale/contrast/binary). */
@@ -132,7 +138,9 @@ object PostProcess {
                 val ok = out.compress(Bitmap.CompressFormat.JPEG, 92, FileOutputStream(jpeg))
                 bmp.recycle(); out.recycle()
                 ok
-            }.onFailure { Log.w(TAG, "native document failed: ${it.message}") }.getOrDefault(false)
+            }.onFailure { Log.w(TAG, "native document failed: ${it.message}") }
+                .also { r -> VerboseLog.d(TAG, "op=document-native ok=${r.getOrNull() == true} file=${jpeg.name}") }
+                .getOrDefault(false)
         }
         return applyDocumentEnhanceKotlin(jpeg, threshold)
     }
@@ -146,7 +154,9 @@ object PostProcess {
         val ok = bmp.compress(Bitmap.CompressFormat.JPEG, 92, FileOutputStream(jpeg))
         bmp.recycle()
         ok
-    }.onFailure { Log.w(TAG, "document enhance failed: ${it.message}") }.getOrDefault(false)
+    }.onFailure { Log.w(TAG, "document enhance failed: ${it.message}") }
+        .also { r -> VerboseLog.d(TAG, "op=document-kotlin ok=${r.getOrNull() == true} file=${jpeg.name}") }
+        .getOrDefault(false)
 
     fun burnWatermark(jpeg: File, lines: List<String>): Boolean = runCatching {
         val bmp = BitmapFactory.decodeFile(jpeg.absolutePath) ?: return false
@@ -166,7 +176,9 @@ object PostProcess {
         bmp.compress(Bitmap.CompressFormat.JPEG, 92, FileOutputStream(jpeg))
         bmp.recycle()
         true
-    }.onFailure { Log.w(TAG, "watermark failed: ${it.message}") }.getOrDefault(false)
+    }.onFailure { Log.w(TAG, "watermark failed: ${it.message}") }
+        .also { r -> VerboseLog.d(TAG, "op=watermark ok=${r.getOrNull() == true} lines=${lines.size} file=${jpeg.name}") }
+        .getOrDefault(false)
 
     fun portraitBlur(jpeg: File): Boolean = runCatching {
         val original = BitmapFactory.decodeFile(jpeg.absolutePath) ?: return false
@@ -201,7 +213,9 @@ object PostProcess {
         out.compress(Bitmap.CompressFormat.JPEG, 92, FileOutputStream(jpeg))
         original.recycle(); blurred.recycle(); out.recycle()
         true
-    }.onFailure { Log.w(TAG, "portrait blur failed: ${it.message}") }.getOrDefault(false)
+    }.onFailure { Log.w(TAG, "portrait blur failed: ${it.message}") }
+        .also { r -> VerboseLog.d(TAG, "op=portraitBlur ok=${r.getOrNull() == true} file=${jpeg.name}") }
+        .getOrDefault(false)
 
     /** Separable box blur on a small bitmap. */
     private fun boxBlur(src: Bitmap, radius: Int): Bitmap {
@@ -292,7 +306,9 @@ object PostProcess {
             bitmaps.forEach { it.recycle() }
             pano.recycle()
             true
-        }.onFailure { Log.w(TAG, "stitch failed: ${it.message}") }.getOrDefault(false)
+        }.onFailure { Log.w(TAG, "stitch failed: ${it.message}") }
+            .also { r -> VerboseLog.d(TAG, "op=stitch ok=${r.getOrNull() == true} frames=${frames.size} out=${outJpeg.name}") }
+            .getOrDefault(false)
 
     private fun blend(a: Int, b: Int, alphaA: Int): Int {
         val t = alphaA / 255f
@@ -386,7 +402,9 @@ object PostProcess {
         val ok = out.compress(Bitmap.CompressFormat.JPEG, 92, FileOutputStream(outJpeg))
         out.recycle()
         ok
-    }.onFailure { Log.w(TAG, "average stack failed: ${it.message}") }.getOrDefault(false)
+    }.onFailure { Log.w(TAG, "average stack failed: ${it.message}") }
+        .also { r -> VerboseLog.d(TAG, "op=averageStack ok=${r.getOrNull() == true} frames=${frames.size} out=${outJpeg.name}") }
+        .getOrDefault(false)
 
     private const val MAX_STACK_WIDTH = 1920
 
@@ -437,7 +455,9 @@ object PostProcess {
         val ok = out.compress(Bitmap.CompressFormat.JPEG, 92, FileOutputStream(outJpeg))
         bitmaps.forEach { it.recycle() }; out.recycle()
         ok
-    }.onFailure { Log.w(TAG, "hdr merge failed: ${it.message}") }.getOrDefault(false)
+    }.onFailure { Log.w(TAG, "hdr merge failed: ${it.message}") }
+        .also { r -> VerboseLog.d(TAG, "op=hdrMerge ok=${r.getOrNull() == true} brackets=${brackets.size} out=${outJpeg.name}") }
+        .getOrDefault(false)
 
     /**
      * Full document scan: perspective-warp the detected quad (downscaled
@@ -464,7 +484,9 @@ object PostProcess {
         val ok = out.compress(Bitmap.CompressFormat.JPEG, 92, FileOutputStream(jpeg))
         bmp.recycle(); out.recycle()
         ok
-    }.onFailure { Log.w(TAG, "document warp failed: ${it.message}") }.getOrDefault(false)
+    }.onFailure { Log.w(TAG, "document warp failed: ${it.message}") }
+        .also { r -> VerboseLog.d(TAG, "op=documentWarp ok=${r.getOrNull() == true} file=${jpeg.name}") }
+        .getOrDefault(false)
 
     /** Beauty skin-smoothing inside a fractional rect (0..1 coords). */
     fun applyBeautySmooth(jpeg: File, l: Float, t: Float, r: Float, b: Float): Boolean = runCatching {
@@ -480,7 +502,9 @@ object PostProcess {
         val ok = bmp.compress(Bitmap.CompressFormat.JPEG, 92, FileOutputStream(jpeg))
         bmp.recycle()
         ok
-    }.onFailure { Log.w(TAG, "beauty smooth failed: ${it.message}") }.getOrDefault(false)
+    }.onFailure { Log.w(TAG, "beauty smooth failed: ${it.message}") }
+        .also { r -> VerboseLog.d(TAG, "op=beautySmooth ok=${r.getOrNull() == true} file=${jpeg.name}") }
+        .getOrDefault(false)
 
     /** Two-shot clone composite (static camera; plate + subject JPEGs). */
     fun cloneCompositeFiles(plateJpeg: File, subjectJpeg: File, outJpeg: File): Boolean = runCatching {
@@ -502,7 +526,9 @@ object PostProcess {
         val ok = out.compress(Bitmap.CompressFormat.JPEG, 92, FileOutputStream(outJpeg))
         plate.recycle(); subject.recycle(); out.recycle()
         ok
-    }.onFailure { Log.w(TAG, "clone composite failed: ${it.message}") }.getOrDefault(false)
+    }.onFailure { Log.w(TAG, "clone composite failed: ${it.message}") }
+        .also { r -> VerboseLog.d(TAG, "op=clone ok=${r.getOrNull() == true} out=${outJpeg.name}") }
+        .getOrDefault(false)
 
     private const val TAG = "PostProcess"
 }

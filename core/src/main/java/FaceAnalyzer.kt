@@ -58,7 +58,7 @@ class FaceAnalyzer(
         det.process(input)
             .addOnSuccessListener { faces ->
                 if (analyzedFrames % 60 == 1) {
-                    Log.i(TAG, "frame #$analyzedFrames ${image.width}x${image.height} rot=$rotationDegrees faces=${faces.size}")
+                    VerboseLog.d(TAG, "frame #$analyzedFrames ${image.width}x${image.height} rot=$rotationDegrees faces=${faces.size}")
                 }
                 val face = faces.firstOrNull() ?: return@addOnSuccessListener
                 onFace(face.boundingBox, face.getSmilingProbability() ?: 0f, image.width, image.height)

@@ -26,7 +26,7 @@ class GestureAnalyzer(
                 val now = System.currentTimeMillis()
                 if (now - lastLogMs > 1000) {
                     lastLogMs = now
-                    Log.i(TAG, "palm rect=${result.left},${result.top}-${result.right},${result.bottom}")
+                    VerboseLog.i(TAG, "palm rect=${result.left},${result.top}-${result.right},${result.bottom}")
                 }
                 onPalm(result.left, result.top, result.right, result.bottom, w, h)
             }

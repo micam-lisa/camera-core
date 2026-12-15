@@ -121,19 +121,20 @@ class CameraCore(private val context: Context) {
         lastLifecycleOwner = lifecycleOwner
         lastPreviewView = previewView
         lastConfig = config
+        VerboseLog.d(TAG, "bind mode=${config.mode} facingBack=${config.facingBack} cam=${config.cameraId} jpeg=${config.jpegWidth}x${config.jpegHeight} eis=${config.videoStabilizationMode} torch=${config.torchOn} heic=${config.useHeic} opMode=${config.sessionOperationMode}")
         synchronized(captureQueue) {
             if (mediaRecorder != null && !captureQueue.captureInFlight) {
                 // Rebinding mid-recording would tear down the recorder
                 // session and corrupt the file: defer until stopRecording().
                 deferredBind = DeferredBind(lifecycleOwner, previewView, config, onReady, onError)
-                Log.i(TAG, "bind deferred (recording in progress)")
+                VerboseLog.i(TAG, "bind deferred (recording in progress)")
                 return
             }
             if (captureQueue.binding && !captureQueue.captureInFlight) {
                 // Coalesce rapid rebinds (lens/mode storms): keep only the
                 // latest config; it runs when the current bind finishes.
                 deferredBind = DeferredBind(lifecycleOwner, previewView, config, onReady, onError)
-                Log.i(TAG, "bind coalesced (latest config wins)")
+                VerboseLog.i(TAG, "bind coalesced (latest config wins)")
                 return
             }
             if (captureQueue.captureInFlight) {
@@ -141,7 +142,7 @@ class CameraCore(private val context: Context) {
                 // kills the pending capture). Serialize: run this bind after
                 // the capture (and any queued captures) complete.
                 deferredBind = DeferredBind(lifecycleOwner, previewView, config, onReady, onError)
-                Log.i(TAG, "bind deferred until in-flight capture completes")
+                VerboseLog.i(TAG, "bind deferred until in-flight capture completes")
                 return
             }
         }
@@ -167,6 +168,7 @@ class CameraCore(private val context: Context) {
             // Defer open until the TextureView surface exists (first frames).
             previewView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                 override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                    VerboseLog.d(TAG, "surface available ${w}x${h}; opening deferred bind")
                     previewView.surfaceTextureListener = null
                     try {
                         openCameraInternal(config, previewView, onReady, onError)
@@ -227,11 +229,13 @@ class CameraCore(private val context: Context) {
         runCatching {
             cameraManager.openCamera(cameraId, object : CameraDevice.StateCallback() {
                 override fun onOpened(device: CameraDevice) {
+                    VerboseLog.v(TAG, "onOpened id=${device.id}")
                     cameraDevice = device
                     createSession(config, previewView, onReady, onError)
                 }
 
                 override fun onDisconnected(device: CameraDevice) {
+                    VerboseLog.w(TAG, "onDisconnected id=${device.id}")
                     device.close()
                     if (cameraDevice === device) cameraDevice = null
                     synchronized(captureQueue) { captureQueue.finishBinding() }
@@ -337,7 +341,7 @@ class CameraCore(private val context: Context) {
                 ordered.add(0, proven)
             }
         }
-        android.util.Log.i(TAG, "candidates for cameraId=${config.cameraId}: $ordered")
+        VerboseLog.i(TAG, "candidates for cameraId=${config.cameraId}: $ordered")
         return ordered
     }
 
@@ -600,7 +604,7 @@ class CameraCore(private val context: Context) {
         // vendor image) rejects SessionConfiguration/OutputConfiguration
         // negotiation (onConfigureFailed at every size, 2026-12-15), while
         // the legacy surface-list path configures fine (as CameraX did).
-        Log.i(TAG, "creating legacy session with ${surfaces.size} surfaces")
+        VerboseLog.i(TAG, "creating legacy session with ${surfaces.size} surfaces")
         val stateCallback = object : CameraCaptureSession.StateCallback() {
             override fun onConfigured(session: CameraCaptureSession) {
                 captureSession = session
@@ -608,7 +612,7 @@ class CameraCore(private val context: Context) {
                     val builder = buildRequest(config, device, pSurface, recordingSurface != null, recorderTarget = recordingSurface)
                     currentRequestBuilder = builder
                     session.setRepeatingRequest(builder.build(), null, cameraHandler)
-                    Log.i(TAG, "prepared session mode=${config.mode} cam=${device.id}")
+                    VerboseLog.i(TAG, "prepared session mode=${config.mode} cam=${device.id}")
                 }.onFailure {
                     Log.e(TAG, "start preview failed", it)
                     synchronized(captureQueue) { captureQueue.finishBinding() }
@@ -631,6 +635,7 @@ class CameraCore(private val context: Context) {
 
             override fun onConfigureFailed(session: CameraCaptureSession) {
                 Log.e(TAG, "session configure failed (still=${effectiveStill.width}x${effectiveStill.height} preview=${effectivePreviewSize.width}x${effectivePreviewSize.height})")
+                VerboseLog.d(TAG, "onConfigureFailed cam=${device.id} candidate=$bindCandidateIndex/${bindCandidates.size} stillFallbackTried=$stillFallbackTried")
                 if (!stillFallbackTried && effectiveStill.width > 1920) {
                     stillFallbackTried = true
                     Log.w(TAG, "retrying session with still 1920x1440")
@@ -941,14 +946,17 @@ class CameraCore(private val context: Context) {
                 }
                 CaptureDecision.QUEUE -> {
                     captureQueue.enqueue(request)
-                    Log.i(TAG, "capture queued (binding/capture in flight): ${file.name}")
+                    VerboseLog.i(TAG, "capture queued (binding/capture in flight): ${file.name}")
                     d
                 }
                 CaptureDecision.REJECT_BUSY -> d
             }
         }
         when (decision) {
-            CaptureDecision.EXECUTE -> executeTake(request)
+            CaptureDecision.EXECUTE -> {
+                VerboseLog.d(TAG, "takePhoto execute file=${file.name} filter=$colorFilter portrait=$portraitBlur watermark=${watermarkLines.isNotEmpty()}")
+                executeTake(request)
+            }
             CaptureDecision.QUEUE -> Unit
             CaptureDecision.REJECT_BUSY -> {
                 Log.w(TAG, "capture rejected (queue full): ${file.name}")
@@ -976,7 +984,7 @@ class CameraCore(private val context: Context) {
                 if (request.attempts < MAX_CAPTURE_RETRIES) {
                     val retry = request.copy(attempts = request.attempts + 1)
                     val requeued = synchronized(captureQueue) { captureQueue.enqueueFirst(retry) }
-                    Log.i(TAG, "watchdog retry ${retry.attempts}/$MAX_CAPTURE_RETRIES requeued=$requeued: ${request.file.name}")
+                    VerboseLog.i(TAG, "watchdog retry ${retry.attempts}/$MAX_CAPTURE_RETRIES requeued=$requeued: ${request.file.name}")
                     if (!requeued) request.onDone(null) else {
                         mainHandler.postDelayed({ drainCaptureQueue() }, RETRY_DELAY_MS)
                     }
@@ -1006,7 +1014,7 @@ class CameraCore(private val context: Context) {
             if (request.attempts < MAX_CAPTURE_RETRIES) {
                 val retry = request.copy(attempts = request.attempts + 1)
                 val requeued = synchronized(captureQueue) { captureQueue.enqueueFirst(retry) }
-                Log.i(TAG, "null-session retry ${retry.attempts}/$MAX_CAPTURE_RETRIES requeued=$requeued: ${request.file.name}")
+                VerboseLog.i(TAG, "null-session retry ${retry.attempts}/$MAX_CAPTURE_RETRIES requeued=$requeued: ${request.file.name}")
                 if (!requeued) {
                     mainHandler.post { request.onDone(null) }
                 }
@@ -1060,6 +1068,7 @@ class CameraCore(private val context: Context) {
             }
             if (request.portraitBlur) PostProcess.portraitBlur(file)
         }
+        VerboseLog.i(TAG, "still written file=${file.name} bytes=${jpegBytes.size} filter=${request.colorFilter} watermark=${request.watermarkLines.isNotEmpty()} portrait=${request.portraitBlur}")
         mainHandler.post {
             if (captureGeneration != generation) return@post
             synchronized(captureQueue) { captureQueue.finishCapture() }
@@ -1081,7 +1090,7 @@ class CameraCore(private val context: Context) {
             if (isRetryable(error.message) && request.attempts < MAX_CAPTURE_RETRIES) {
                 val retry = request.copy(attempts = request.attempts + 1)
                 val requeued = synchronized(captureQueue) { captureQueue.enqueueFirst(retry) }
-                Log.i(TAG, "capture retry ${retry.attempts}/$MAX_CAPTURE_RETRIES requeued=$requeued: ${request.file.name}")
+                VerboseLog.i(TAG, "capture retry ${retry.attempts}/$MAX_CAPTURE_RETRIES requeued=$requeued: ${request.file.name}")
                 if (requeued) {
                     mainHandler.postDelayed({ drainCaptureQueue() }, RETRY_DELAY_MS)
                 } else {
@@ -1111,13 +1120,14 @@ class CameraCore(private val context: Context) {
             val next = synchronized(captureQueue) { captureQueue.pollNextToExecute() }
                 ?: return@post
             synchronized(captureQueue) { captureQueue.onCaptureStarted() }
-            Log.i(TAG, "draining queued capture -> ${next.file.name}")
+            VerboseLog.i(TAG, "draining queued capture -> ${next.file.name}")
             executeTake(next)
         }
     }
 
     @androidx.annotation.RequiresPermission(android.Manifest.permission.CAMERA)
     fun takeBurst(count: Int, dir: File, prefix: String, onEach: (File?) -> Unit) {
+        VerboseLog.d(TAG, "burst start count=$count prefix=$prefix dir=${dir.absolutePath}")
         dir.mkdirs()
         fun next(index: Int) {
             if (index >= count) return
@@ -1240,6 +1250,7 @@ class CameraCore(private val context: Context) {
 
     @androidx.annotation.RequiresPermission(android.Manifest.permission.CAMERA)
     fun startRecording(file: File, withAudio: Boolean = true, onFinished: () -> Unit = {}) {
+        VerboseLog.i(TAG, "startRecording file=${file.absolutePath} audio=$withAudio")
         val device = cameraDevice
         val previewView = lastPreviewView
         val config = lastConfig
@@ -1347,6 +1358,7 @@ class CameraCore(private val context: Context) {
         dollyRunnable = null
         val cb = recordingFinishedCallback
         recordingFinishedCallback = null
+        VerboseLog.i(TAG, "stopRecording file=${recordingFile?.absolutePath} bytes=${recordingFile?.length() ?: 0}")
         stopRecordingInternal()
         cb?.invoke()
         try {

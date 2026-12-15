@@ -67,7 +67,7 @@ object CapabilityProbe {
                 .getOrNull()
         }
         probed.forEach { cache[it.cameraId] = it }
-        probed.forEach { Log.i(TAG, it.toString()) }
+        probed.forEach { VerboseLog.i(TAG, it.toString()) }
         return probed
     }
 
@@ -95,7 +95,7 @@ object CapabilityProbe {
                 IntArray::class.java,
             ))?.size
         }.getOrNull() ?: 0
-        Log.i(TAG, "cam=$id concurrentCombos=$concurrent (dual-video feasibility probe)")
+        VerboseLog.i(TAG, "cam=$id concurrentCombos=$concurrent (dual-video feasibility probe)")
         return CamCapabilities(
             cameraId = id,
             facingBack = ch.get(CameraCharacteristics.LENS_FACING) ==
@@ -118,7 +118,7 @@ object CapabilityProbe {
             isoRange = sensitivity?.let { it.lower..it.upper },
             rawCaptureSupported =
                 caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW),
-        ).also { Log.i(TAG, "minFrameDurationNs=$minFrameDuration") }
+        ).also { VerboseLog.i(TAG, "minFrameDurationNs=$minFrameDuration") }
     }
 
     private const val TAG = "CaptureProbe"
