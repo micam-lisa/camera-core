@@ -118,7 +118,14 @@ class CameraCore(private val context: Context) {
             previewView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                 override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
                     previewView.surfaceTextureListener = null
-                    openCameraInternal(config, previewView, onReady, onError)
+                    try {
+                        openCameraInternal(config, previewView, onReady, onError)
+                    } catch (e: SecurityException) {
+                        Log.e(TAG, "openCamera denied", e)
+                        synchronized(captureQueue) { captureQueue.finishBinding() }
+                        onError(e)
+                        drainCaptureQueue()
+                    }
                 }
                 override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = Unit
                 override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean = true
@@ -126,7 +133,14 @@ class CameraCore(private val context: Context) {
             }
             return
         }
-        openCameraInternal(config, previewView, onReady, onError)
+        try {
+            openCameraInternal(config, previewView, onReady, onError)
+        } catch (e: SecurityException) {
+            Log.e(TAG, "openCamera denied", e)
+            synchronized(captureQueue) { captureQueue.finishBinding() }
+            onError(e)
+            drainCaptureQueue()
+        }
     }
 
     @androidx.annotation.RequiresPermission(android.Manifest.permission.CAMERA)
