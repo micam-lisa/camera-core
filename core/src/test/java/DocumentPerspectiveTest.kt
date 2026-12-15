@@ -33,7 +33,7 @@ class DocumentPerspectiveTest {
         for (y in 10..29) for (x in 8..31) img[y * w + x] = 220
         val q = DocumentPerspective.detectQuad(img, w, h)!!
         val (out, size) = DocumentPerspective.warp(img, w, h, q)!!
-        assertEquals(24, size.first.coerceAtMost(26))
+        assertTrue("warped width ~23 (corner distance), got ${size.first}", size.first in 22..24)
         // Centre of warped output should be bright (inside the document).
         val centre = out[(size.second / 2) * size.first + size.first / 2]
         assertTrue("centre should be bright, got $centre", centre > 180)
