@@ -315,7 +315,7 @@ class CameraCore(private val context: Context) {
         // combos on lisa (observed configure failures, 2026-12-15).
         fun outputConfig(surface: Surface, useCase: Long): android.hardware.camera2.params.OutputConfiguration {
             val oc = android.hardware.camera2.params.OutputConfiguration(surface)
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
                 oc.setStreamUseCase(useCase)
             }
             return oc
