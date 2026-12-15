@@ -16,4 +16,9 @@ dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
 rootProject.name = "camera-core"
+includeBuild("../micam-native") {
+    dependencySubstitution {
+        substitute(module("org.micam.lisa:micam-native")).using(project(":micamnative"))
+    }
+}
 include(":core")

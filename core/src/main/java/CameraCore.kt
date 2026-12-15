@@ -96,6 +96,11 @@ class CameraCore(private val context: Context) {
 
     /** Face analysis (smile/beauty/auto-zoom); set before bind(). */
     var faceAnalysisEnabled: Boolean = false
+
+    /** Gesture (palm trigger) analysis; set before bind(). */
+    var gestureAnalysisEnabled: Boolean = false
+    var onPalm: ((Int, Int, Int, Int, Int, Int) -> Unit)? = null
+    private var gestureAnalyzer: GestureAnalyzer? = null
     var onFace: ((android.graphics.Rect, Float, Int, Int) -> Unit)? = null
 
     // -- binding ------------------------------------------------------------
@@ -456,6 +461,20 @@ class CameraCore(private val context: Context) {
             }, cameraHandler)
             analysisReader = ar
             surfaces.add(ar.surface)
+        } else if (gestureAnalysisEnabled) {
+            gestureAnalyzer?.let { /* single-shot analyzer, no close needed */ }
+            val ga = GestureAnalyzer { l, tp, r, b, iw, ih -> onPalm?.invoke(l, tp, r, b, iw, ih) }
+            gestureAnalyzer = ga
+            val ar = ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 2)
+            ar.setOnImageAvailableListener({ r ->
+                val image = r.acquireLatestImage()
+                if (image != null) {
+                    ga.analyze(image)
+                }
+            }, cameraHandler)
+            analysisReader = ar
+            surfaces.add(ar.surface)
+            Log.i(TAG, "gesture analysis attached (clean-room palm detector)")
         } else if (faceAnalysisEnabled) {
             faceAnalyzer?.close()
             val fa = FaceAnalyzer { rect, smile, iw, ih -> onFace?.invoke(rect, smile, iw, ih) }
