@@ -258,7 +258,24 @@ object PostProcess {
     /** Merge −2/0/+2 EV bracket files into [outJpeg] (app-layer HDR). */
     fun mergeHdrFiles(brackets: List<File>, outJpeg: File): Boolean = runCatching {
         require(brackets.size == 3) { "need exactly 3 brackets" }
-        val bitmaps = brackets.mapNotNull { BitmapFactory.decodeFile(it.absolutePath) }
+        // Downscale to <=2560px wide before merging: 3 full-res (3472^2)
+        // frame arrays (~144 MB) risk OOM on lisa (observed with 8-frame stack).
+        val bitmaps = brackets.mapNotNull { f ->
+            val bmp = BitmapFactory.decodeFile(f.absolutePath) ?: return@mapNotNull null
+            val scale = 2560f / bmp.width.coerceAtLeast(1)
+            if (scale < 1f) {
+                val scaled = Bitmap.createScaledBitmap(
+                    bmp,
+                    (bmp.width * scale).toInt().coerceAtLeast(1),
+                    (bmp.height * scale).toInt().coerceAtLeast(1),
+                    true,
+                )
+                bmp.recycle()
+                scaled
+            } else {
+                bmp
+            }
+        }
         require(bitmaps.size == 3) { "undecodable bracket frame" }
         val w = bitmaps.first().width; val h = bitmaps.first().height
         val arrays = bitmaps.map { bmp ->

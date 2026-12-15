@@ -81,6 +81,13 @@ object CapabilityProbe {
         val minFrameDuration = map?.getOutputMinFrameDuration(
             SurfaceTexture::class.java, jpegSizes.firstOrNull() ?: Size(640, 480),
         )
+        val concurrent = runCatching {
+            ch.get(CameraCharacteristics.Key(
+                "android.request.availableConcurrentStreamCombinations",
+                IntArray::class.java,
+            ))?.size
+        }.getOrNull() ?: 0
+        Log.i(TAG, "cam=$id concurrentCombos=$concurrent (dual-video feasibility probe)")
         return CamCapabilities(
             cameraId = id,
             facingBack = ch.get(CameraCharacteristics.LENS_FACING) ==
