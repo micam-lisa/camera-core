@@ -44,8 +44,11 @@ class FaceAnalyzer(
         return detector
     }
 
+    private var analyzedFrames = 0
+
     @SuppressLint("UnsafeOptInUsageError")
     fun analyze(image: Image, rotationDegrees: Int) {
+        analyzedFrames++
         val det = detectorOrNull()
         if (det == null) {
             image.close()
@@ -54,6 +57,9 @@ class FaceAnalyzer(
         val input = InputImage.fromMediaImage(image, rotationDegrees)
         det.process(input)
             .addOnSuccessListener { faces ->
+                if (analyzedFrames % 60 == 1) {
+                    Log.i(TAG, "frame #$analyzedFrames ${image.width}x${image.height} rot=$rotationDegrees faces=${faces.size}")
+                }
                 val face = faces.firstOrNull() ?: return@addOnSuccessListener
                 onFace(face.boundingBox, face.getSmilingProbability() ?: 0f, image.width, image.height)
             }
