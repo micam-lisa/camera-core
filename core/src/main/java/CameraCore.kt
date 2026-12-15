@@ -116,6 +116,8 @@ class CameraCore(private val context: Context) {
         }
         synchronized(captureQueue) { captureQueue.onBindingStarted() }
         stillFallbackTried = false
+        bindCandidates = resolveCandidates(config)
+        bindCandidateIndex = 0
         closeCameraLocked()
         if (!previewView.isAvailable) {
             // Defer open until the TextureView surface exists (first frames).
@@ -154,7 +156,7 @@ class CameraCore(private val context: Context) {
         onReady: () -> Unit,
         onError: (Throwable) -> Unit,
     ) {
-        val cameraId = resolveCameraId(config)
+        val cameraId = bindCandidates.getOrNull(bindCandidateIndex)
         if (cameraId == null) {
             val err = IllegalStateException("no camera for config facingBack=${config.facingBack}")
             Log.e(TAG, "bind failed", err)
@@ -208,36 +210,48 @@ class CameraCore(private val context: Context) {
         }
     }
 
-    private fun resolveCameraId(config: CoreConfig): String? {
+    /**
+     * Ordered camera-id candidates for a bind. Logical multi-camera first
+     * when the requested id is an alias of the same lens (physical aliases
+     * reject direct public sessions on lisa's CamX — configure failures
+     * 2026-12-15); the requested physical id first when it is a genuinely
+     * different lens (ultrawide/macro). Bind tries candidates in order.
+     */
+    private fun resolveCandidates(config: CoreConfig): List<String> {
         val ids = cameraManager.cameraIdList
-        // EXPERIMENT (diagnosing CamX configure failures): prefer the logical
-        // multi-camera for the facing; physical ids from CameraManager list
-        // (e.g. wide aliases 4/5/6) reject direct public sessions on lisa.
-        val wantFacing0 = if (config.facingBack) {
-            CameraCharacteristics.LENS_FACING_BACK
-        } else {
-            CameraCharacteristics.LENS_FACING_FRONT
-        }
-        ids.firstOrNull { id ->
-            val ch = cameraManager.getCameraCharacteristics(id)
-            ch.get(CameraCharacteristics.LENS_FACING) == wantFacing0 &&
-                (ch.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
-                    ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA) == true)
-        }?.let { logical ->
-            android.util.Log.i(TAG, "resolving cameraId=${config.cameraId} -> logical $logical")
-            return logical
-        }
-        config.cameraId?.let { if (it in ids) return it }
         val wantFacing = if (config.facingBack) {
             CameraCharacteristics.LENS_FACING_BACK
         } else {
             CameraCharacteristics.LENS_FACING_FRONT
         }
-        return ids.firstOrNull { id ->
+        fun focal(id: String): Float =
+            cameraManager.getCameraCharacteristics(id)
+                .get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+                ?.firstOrNull() ?: 0f
+        val logical = ids.firstOrNull { id ->
+            val ch = cameraManager.getCameraCharacteristics(id)
+            ch.get(CameraCharacteristics.LENS_FACING) == wantFacing &&
+                (ch.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+                    ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA) == true)
+        }
+        val requested = config.cameraId?.takeIf { it in ids }
+        val ordered = mutableListOf<String>()
+        if (requested != null && logical != null && focal(requested) != focal(logical)) {
+            ordered.add(requested)
+        }
+        logical?.let { ordered.add(it) }
+        requested?.let { if (it !in ordered) ordered.add(it) }
+        ids.firstOrNull { id ->
             cameraManager.getCameraCharacteristics(id)
                 .get(CameraCharacteristics.LENS_FACING) == wantFacing
-        } ?: ids.firstOrNull()
+        }?.let { if (it !in ordered) ordered.add(it) }
+        if (ordered.isEmpty()) ids.firstOrNull()?.let { ordered.add(it) }
+        android.util.Log.i(TAG, "candidates for cameraId=${config.cameraId}: $ordered")
+        return ordered
     }
+
+    private var bindCandidates: List<String> = emptyList()
+    private var bindCandidateIndex: Int = 0
 
     private var stillFallbackTried = false
 
@@ -357,6 +371,12 @@ class CameraCore(private val context: Context) {
                     stillFallbackTried = true
                     Log.w(TAG, "retrying session with still 1920x1440")
                     createSession(config, previewView, onReady, onError, recordingSurface, stillOverride = android.util.Size(1920, 1440))
+                } else if (bindCandidateIndex + 1 < bindCandidates.size) {
+                    bindCandidateIndex++
+                    stillFallbackTried = false
+                    Log.w(TAG, "trying next camera candidate ${bindCandidates[bindCandidateIndex]}")
+                    closeCameraLocked()
+                    openCameraInternal(config, previewView, onReady, onError)
                 } else {
                     val err = IllegalStateException("session configure failed")
                     synchronized(captureQueue) { captureQueue.finishBinding() }

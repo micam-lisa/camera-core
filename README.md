@@ -1,7 +1,7 @@
 # camera-core
 
 Core camera library for `micam-lisa` (`org.micam.lisa:camera-core`):
-CameraX/Camera2 abstraction, capture pipeline and session management.
+Direct Camera2 pipeline (CameraManager/CameraDevice/CaptureSession), capture queue and session management. Migrated from CameraX 2026-12-15 after CameraX session stalls on lisa's CamX HAL.
 Device-agnostic by design — lens-role mapping lives in
 [`device-lisa-config`](https://github.com/micam-lisa/device-lisa-config),
 stabilisation negotiation in
@@ -20,7 +20,7 @@ stabilisation negotiation in
 - `takePhoto / takeBurst / startTimelapse / capturePanoramaFrames` — stills
   pipeline with optional watermark burn-in and portrait background blur
   (`PostProcess`, pure framework graphics).
-- `startRecording / stopRecording` — CameraX `Recorder` to mp4 file.
+- `startRecording / stopRecording` — `MediaRecorder` (H.264/AAC) to mp4 file.
 - `CameraMode` enum: PHOTO, PORTRAIT, NIGHT, PRO, VIDEO, SLOW_MOTION,
   TIMELAPSE, PANORAMA.
 
@@ -36,7 +36,7 @@ composite build. See [`docs`](https://github.com/micam-lisa/docs) and
 `PostProcess` implementation status).
 
 > HAL is proprietary Qualcomm/Xiaomi (CamX + chi-cdk); this library is an
-> app-layer capture pipeline over Camera2/CameraX, not a HAL.
+> app-layer capture pipeline over direct Camera2, not a HAL.
 
 ## License
 
