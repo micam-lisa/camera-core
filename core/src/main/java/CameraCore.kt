@@ -286,6 +286,7 @@ class CameraCore(private val context: Context) {
 
     private var deferredBind: DeferredBind? = null
 
+    @androidx.annotation.RequiresPermission(android.Manifest.permission.CAMERA)
     private fun maybeRunDeferredBind() {
         synchronized(captureQueue) {
             if (captureQueue.captureInFlight || captureQueue.pendingCount > 0) return
