@@ -115,6 +115,7 @@ class CameraCore(private val context: Context) {
             return
         }
         synchronized(captureQueue) { captureQueue.onBindingStarted() }
+        stillFallbackTried = false
         closeCameraLocked()
         if (!previewView.isAvailable) {
             // Defer open until the TextureView surface exists (first frames).
@@ -221,12 +222,15 @@ class CameraCore(private val context: Context) {
         } ?: ids.firstOrNull()
     }
 
+    private var stillFallbackTried = false
+
     private fun createSession(
         config: CoreConfig,
         previewView: TextureView,
         onReady: () -> Unit,
         onError: (Throwable) -> Unit,
         recordingSurface: Surface? = null,
+        stillOverride: android.util.Size? = null,
     ) {
         val device = cameraDevice ?: return
         val characteristics = cameraManager.getCameraCharacteristics(device.id)
@@ -250,7 +254,8 @@ class CameraCore(private val context: Context) {
         // Still JPEG reader.
         imageReader?.close()
         val stillSize = chooseStillSize(config, characteristics)
-        val reader = ImageReader.newInstance(stillSize.width, stillSize.height, ImageFormat.JPEG, 2)
+        val effectiveStill = stillOverride ?: stillSize
+        val reader = ImageReader.newInstance(effectiveStill.width, effectiveStill.height, ImageFormat.JPEG, 2)
         reader.setOnImageAvailableListener({ r ->
             val image = r.acquireLatestImage() ?: return@setOnImageAvailableListener
             val buffer = image.planes[0].buffer
@@ -267,6 +272,7 @@ class CameraCore(private val context: Context) {
         }, cameraHandler)
         imageReader = reader
 
+        Log.i(TAG, "session streams: cam=${device.id} preview=${previewSize.width}x${previewSize.height} still=${stillSize.width}x${stillSize.height} rec=${recordingSurface != null}")
         val surfaces = mutableListOf(pSurface, reader.surface)
         recordingSurface?.let { surfaces.add(it) }
 
@@ -329,11 +335,20 @@ class CameraCore(private val context: Context) {
                 }
 
                 override fun onConfigureFailed(session: CameraCaptureSession) {
-                    val err = IllegalStateException("session configure failed")
-                    Log.e(TAG, "session configure failed")
-                    synchronized(captureQueue) { captureQueue.finishBinding() }
-                    onError(err)
-                    drainCaptureQueue()
+                    Log.e(TAG, "session configure failed (still=${stillSize.width}x${stillSize.height})")
+                    // Fallback ladder: shrink the JPEG stream and retry once
+                    // at 1920x1440, then give up. CamX public sessions reject
+                    // some max-size combinations (observed on lisa).
+                    if (!stillFallbackTried && stillSize.width > 1920) {
+                        stillFallbackTried = true
+                        Log.w(TAG, "retrying session with still 1920x1440")
+                        createSession(config, previewView, onReady, onError, recordingSurface, stillOverride = android.util.Size(1920, 1440))
+                    } else {
+                        val err = IllegalStateException("session configure failed")
+                        synchronized(captureQueue) { captureQueue.finishBinding() }
+                        onError(err)
+                        drainCaptureQueue()
+                    }
                 }
             },
         )
