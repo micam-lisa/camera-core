@@ -134,6 +134,16 @@ class CameraCore(private val context: Context) {
             return
         }
         activeCameraId = cameraId
+        if (ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            val err = SecurityException("CAMERA permission not granted")
+            Log.e(TAG, "bind failed: CAMERA permission denied")
+            synchronized(captureQueue) { captureQueue.finishBinding() }
+            onError(err)
+            drainCaptureQueue()
+            return
+        }
         torchOn = config.torchOn
         aeExposureCompensation = 0
         runCatching {
