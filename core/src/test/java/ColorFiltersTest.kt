@@ -49,6 +49,16 @@ class ColorFiltersTest {
     }
 
     @Test
+    fun screenBlend_brightensAndIdentities() {
+        assertEquals(255, ColorFilters.screenBlend(255, 0))
+        assertEquals(128, ColorFilters.screenBlend(128, 0))
+        assertEquals(255, ColorFilters.screenBlend(0, 255))
+        // GLOW is identity at per-pixel level (blur blend happens in PostProcess).
+        val px = argb(10, 20, 30)
+        assertEquals(px, ColorFilters.applyToPixel(px, ColorFilter.GLOW))
+    }
+
+    @Test
     fun alphaPreservedAndClamped() {
         val px = ColorFilters.applyToPixel(argb(250, 250, 250), ColorFilter.WARM)
         assertEquals(0xFF, (px ushr 24) and 0xFF)

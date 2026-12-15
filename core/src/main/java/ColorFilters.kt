@@ -17,12 +17,14 @@ enum class ColorFilter(val label: String) {
     VIVID("Vivid"),
     COOL("Cool"),
     WARM("Warm"),
+    /** Film-dream glow: screen-blend with a blurred copy (PostProcess). */
+    GLOW("Glow"),
 }
 
 object ColorFilters {
 
     fun applyToPixel(argb: Int, filter: ColorFilter): Int {
-        if (filter == ColorFilter.NONE) return argb
+        if (filter == ColorFilter.NONE || filter == ColorFilter.GLOW) return argb
         val a = (argb ushr 24) and 0xFF
         var r = (argb shr 16) and 0xFF
         var g = (argb shr 8) and 0xFF
@@ -60,6 +62,9 @@ object ColorFilters {
         val cb = b.coerceIn(0, 255)
         return (a shl 24) or (cr shl 16) or (cg shl 8) or cb
     }
+
+    /** Screen blend per channel (255 - (255-a)(255-b)/255), used by GLOW. */
+    fun screenBlend(a: Int, b: Int): Int = 255 - (255 - a.coerceIn(0, 255)) * (255 - b.coerceIn(0, 255)) / 255
 
     fun applyToPixels(pixels: IntArray, filter: ColorFilter) {
         if (filter == ColorFilter.NONE) return

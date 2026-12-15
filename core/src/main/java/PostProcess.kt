@@ -23,9 +23,41 @@ import kotlin.math.abs
  */
 object PostProcess {
 
+    /** Film-dream glow: downscale-blur-upscale screen-blended over original. */
+    fun applyGlowFilter(jpeg: File): Boolean = runCatching {
+        val bmp = BitmapFactory.decodeFile(jpeg.absolutePath) ?: return false
+        val w = bmp.width; val h = bmp.height
+        val smallW = (w / 8).coerceAtLeast(16)
+        val smallH = (h.toFloat() * smallW / w).toInt().coerceAtLeast(16)
+        val small = Bitmap.createScaledBitmap(bmp, smallW, smallH, true)
+        val blurredSmall = boxBlur(small, radius = 3)
+        val blurred = Bitmap.createScaledBitmap(blurredSmall, w, h, true)
+        small.recycle(); blurredSmall.recycle()
+        val orig = IntArray(w * h); bmp.getPixels(orig, 0, w, 0, 0, w, h)
+        val blurPx = IntArray(w * h); blurred.getPixels(blurPx, 0, w, 0, 0, w, h)
+        blurred.recycle()
+        val out = IntArray(w * h)
+        for (i in orig.indices) {
+            val o = orig[i]; val b = blurPx[i]
+            val r = ColorFilters.screenBlend((o shr 16) and 0xFF, (b shr 16) and 0xFF)
+            val g = ColorFilters.screenBlend((o shr 8) and 0xFF, (b shr 8) and 0xFF)
+            val bl = ColorFilters.screenBlend(o and 0xFF, b and 0xFF)
+            // 35% glow mix keeps original detail dominant.
+            val mixR = (((o shr 16) and 0xFF) * 65 + r * 35) / 100
+            val mixG = (((o shr 8) and 0xFF) * 65 + g * 35) / 100
+            val mixB = ((o and 0xFF) * 65 + bl * 35) / 100
+            out[i] = (0xFF shl 24) or (mixR shl 16) or (mixG shl 8) or mixB
+        }
+        bmp.setPixels(out, 0, w, 0, 0, w, h)
+        val ok = bmp.compress(Bitmap.CompressFormat.JPEG, 92, FileOutputStream(jpeg))
+        bmp.recycle()
+        ok
+    }.onFailure { Log.w(TAG, "glow filter failed: ${it.message}") }.getOrDefault(false)
+
     /** Apply an app-layer [ColorFilter] to a JPEG in place (row 13). */
     fun applyColorFilter(jpeg: File, filter: ColorFilter): Boolean {
         if (filter == ColorFilter.NONE) return true
+        if (filter == ColorFilter.GLOW) return applyGlowFilter(jpeg)
         return runCatching {
             val bmp = BitmapFactory.decodeFile(jpeg.absolutePath) ?: return false
             val pixels = IntArray(bmp.width * bmp.height)
