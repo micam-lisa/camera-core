@@ -451,7 +451,7 @@ class CameraCore(private val context: Context) {
             ar.setOnImageAvailableListener({ r ->
                 val image = r.acquireLatestImage()
                 if (image != null) {
-                    analyzer.analyze(image, 0)
+                    analyzer.analyze(image, jpegOrientationDegrees(config.facingBack))
                 }
             }, cameraHandler)
             analysisReader = ar
@@ -466,7 +466,7 @@ class CameraCore(private val context: Context) {
             ar.setOnImageAvailableListener({ r ->
                 val image = r.acquireLatestImage()
                 if (image != null) {
-                    fa.analyze(image, 0)
+                    fa.analyze(image, jpegOrientationDegrees(config.facingBack))
                 }
             }, cameraHandler)
             analysisReader = ar
