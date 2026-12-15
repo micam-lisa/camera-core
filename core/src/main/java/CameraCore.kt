@@ -378,7 +378,7 @@ class CameraCore(private val context: Context) {
         if (aeExposureCompensation != 0) {
             builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, aeExposureCompensation)
         }
-        if (zoomRatio != 1f) {
+        if (zoomRatio != 1f && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
             runCatching { builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio) }
         }
         builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT,
