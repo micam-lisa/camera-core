@@ -282,11 +282,21 @@ class CameraCore(private val context: Context) {
         val pSurface = Surface(surfaceTexture)
         previewSurface = pSurface
 
-        // Still JPEG reader.
+        // Still reader (JPEG, or HEIC when requested + advertised).
         imageReader?.close()
         val stillSize = chooseStillSize(config, characteristics)
+        val heicSizes = runCatching {
+            map?.getOutputSizes(ImageFormat.HEIC)?.toList().orEmpty()
+        }.getOrDefault(emptyList())
+        val readerFormat = if (config.useHeic && heicSizes.isNotEmpty()) {
+            Log.i(TAG, "HEIC stills advertised (${heicSizes.size} sizes); using HEIC reader")
+            ImageFormat.HEIC
+        } else {
+            if (config.useHeic) Log.w(TAG, "HEIC requested but not advertised; JPEG fallback")
+            ImageFormat.JPEG
+        }
         val effectiveStill = stillOverride ?: stillSize
-        val reader = ImageReader.newInstance(effectiveStill.width, effectiveStill.height, ImageFormat.JPEG, 2)
+        val reader = ImageReader.newInstance(effectiveStill.width, effectiveStill.height, readerFormat, 2)
         reader.setOnImageAvailableListener({ r ->
             val image = r.acquireLatestImage() ?: return@setOnImageAvailableListener
             val buffer = image.planes[0].buffer
@@ -445,8 +455,9 @@ class CameraCore(private val context: Context) {
                 builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range)
             }
         }
-        if (aeExposureCompensation != 0) {
-            builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, aeExposureCompensation)
+        val totalEvComp = aeExposureCompensation + config.exposureCompensation
+        if (totalEvComp != 0) {
+            builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, totalEvComp)
         }
         if (zoomRatio != 1f && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
             runCatching { builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio) }

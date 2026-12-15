@@ -45,4 +45,8 @@ data class CoreConfig(
     val manualIso: Int? = null,
     val manualFocusDistance: Float? = null,
     val torchOn: Boolean = false,
+    /** AE exposure compensation in steps (ignored when manual exposure set). */
+    val exposureCompensation: Int = 0,
+    /** Request HEIC stills when advertised (falls back to JPEG with a log). */
+    val useHeic: Boolean = false,
 )
