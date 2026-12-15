@@ -654,7 +654,15 @@ class CameraCore(private val context: Context) {
                     request.onDone(null)
                 }
                 drainCaptureQueue()
+                try {
+                    try {
                 maybeRunDeferredBind()
+            } catch (e: SecurityException) {
+                Log.e(TAG, "deferred bind denied", e)
+            }
+                } catch (e: SecurityException) {
+                    Log.e(TAG, "deferred bind denied", e)
+                }
             }
         }, CAPTURE_WATCHDOG_MS)
 
@@ -712,7 +720,11 @@ class CameraCore(private val context: Context) {
             pendingStill = null
             request.onDone(file)
             drainCaptureQueue()
-            maybeRunDeferredBind()
+            try {
+                maybeRunDeferredBind()
+            } catch (e: SecurityException) {
+                Log.e(TAG, "deferred bind denied", e)
+            }
         }
     }
 
@@ -733,7 +745,11 @@ class CameraCore(private val context: Context) {
                 request.onDone(null)
             }
             drainCaptureQueue()
-            maybeRunDeferredBind()
+            try {
+                maybeRunDeferredBind()
+            } catch (e: SecurityException) {
+                Log.e(TAG, "deferred bind denied", e)
+            }
         }
     }
 
