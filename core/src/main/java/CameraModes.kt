@@ -17,6 +17,7 @@ enum class CameraMode(val label: String) {
     BARCODE("Scan"),
     CLONE("Clone"),
     SUPERMOON("Moon"),
+    TIMEFREEZE("Freeze"),
 }
 
 /**

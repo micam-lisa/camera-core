@@ -752,6 +752,12 @@ class CameraCore(private val context: Context) {
         applyRequestUpdate()
     }
 
+    /** Dynamic AE exposure compensation (steps) for Ambilight-style pulsing. */
+    fun setExposureCompensationSteps(steps: Int) {
+        aeExposureCompensation = steps.coerceIn(-6, 6)
+        applyRequestUpdate()
+    }
+
     fun setZoom(ratio: Float) {
         zoomRatio = ratio.coerceIn(1f, 8f)
         applyRequestUpdate()
