@@ -118,6 +118,7 @@ class CameraCore(private val context: Context) {
         openCameraInternal(config, previewView, onReady, onError)
     }
 
+    @androidx.annotation.RequiresPermission(android.Manifest.permission.CAMERA)
     private fun openCameraInternal(
         config: CoreConfig,
         previewView: TextureView,
