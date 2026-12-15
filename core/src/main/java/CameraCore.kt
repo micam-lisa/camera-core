@@ -595,6 +595,7 @@ class CameraCore(private val context: Context) {
 
     // -- stills (queue) ------------------------------------------------------
 
+    @androidx.annotation.RequiresPermission(android.Manifest.permission.CAMERA)
     fun takePhoto(
         file: File,
         watermarkLines: List<String> = emptyList(),
@@ -631,6 +632,7 @@ class CameraCore(private val context: Context) {
     @Volatile private var pendingStill: PendingCapture? = null
     @Volatile private var pendingGeneration = 0L
 
+    @androidx.annotation.RequiresPermission(android.Manifest.permission.CAMERA)
     private fun executeTake(request: PendingCapture) {
         val generation = synchronized(captureQueue) { ++captureGeneration }
         pendingGeneration = generation
@@ -693,6 +695,7 @@ class CameraCore(private val context: Context) {
         return this
     }
 
+    @androidx.annotation.RequiresPermission(android.Manifest.permission.CAMERA)
     private fun completeStill(jpegBytes: ByteArray) {
         val request = pendingStill ?: return
         val generation = pendingGeneration
@@ -759,6 +762,7 @@ class CameraCore(private val context: Context) {
             "camera closed" in msg || "disconnected" in msg
     }
 
+    @androidx.annotation.RequiresPermission(android.Manifest.permission.CAMERA)
     private fun drainCaptureQueue() {
         mainHandler.post {
             val next = synchronized(captureQueue) { captureQueue.pollNextToExecute() }
@@ -769,6 +773,7 @@ class CameraCore(private val context: Context) {
         }
     }
 
+    @androidx.annotation.RequiresPermission(android.Manifest.permission.CAMERA)
     fun takeBurst(count: Int, dir: File, prefix: String, onEach: (File?) -> Unit) {
         dir.mkdirs()
         fun next(index: Int) {
@@ -781,6 +786,7 @@ class CameraCore(private val context: Context) {
         next(0)
     }
 
+    @androidx.annotation.RequiresPermission(android.Manifest.permission.CAMERA)
     fun takeNightStack(count: Int = 8, dir: File, prefix: String, onDone: (File?) -> Unit) {
         dir.mkdirs()
         val frames = mutableListOf<File>()
@@ -797,6 +803,7 @@ class CameraCore(private val context: Context) {
     }
 
     /** HDR bracket via AE exposure compensation (no rebind needed on Camera2). */
+    @androidx.annotation.RequiresPermission(android.Manifest.permission.CAMERA)
     fun takeHdrBracket(dir: File, prefix: String, onDone: (File?) -> Unit) {
         dir.mkdirs()
         val files = mutableListOf<File>()
@@ -827,6 +834,7 @@ class CameraCore(private val context: Context) {
 
     private var timelapseRunnables = mutableListOf<Runnable>()
 
+    @androidx.annotation.RequiresPermission(android.Manifest.permission.CAMERA)
     fun startTimelapse(intervalMs: Long, dir: File, prefix: String, onFrame: (File?) -> Unit) {
         stopTimelapse()
         dir.mkdirs()
@@ -847,6 +855,7 @@ class CameraCore(private val context: Context) {
         timelapseRunnables.clear()
     }
 
+    @androidx.annotation.RequiresPermission(android.Manifest.permission.CAMERA)
     fun capturePanoramaFrames(
         frameCount: Int,
         dir: File,
@@ -877,6 +886,7 @@ class CameraCore(private val context: Context) {
 
     // -- video ----------------------------------------------------------------
 
+    @androidx.annotation.RequiresPermission(android.Manifest.permission.CAMERA)
     fun startRecording(file: File, withAudio: Boolean = true, onFinished: () -> Unit = {}) {
         val device = cameraDevice
         val previewView = lastPreviewView
@@ -956,6 +966,7 @@ class CameraCore(private val context: Context) {
 
     private var recordingFinishedCallback: (() -> Unit)? = null
 
+    @androidx.annotation.RequiresPermission(android.Manifest.permission.CAMERA)
     fun startRecordingDolly(
         file: File,
         withAudio: Boolean = true,
