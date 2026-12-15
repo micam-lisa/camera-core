@@ -575,7 +575,7 @@ class CameraCore(private val context: Context) {
         // Vendor session-operation-mode path (HSR experiment): when the
         // config requests one, try SessionConfiguration + session parameters
         // first; any failure falls back to the legacy path below.
-        if (config.sessionOperationMode != 0 && !vendorSessionFailed &&
+        if (false && config.sessionOperationMode != 0 && !vendorSessionFailed &&
             android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
         ) {
             val vendorOk = tryCreateVendorSession(
@@ -804,6 +804,18 @@ class CameraCore(private val context: Context) {
                     ),
                 )
             }
+        }
+        if (forRecording && config.sessionOperationMode != 0) {
+            // Per-request vendor session-operation key (com.xiaomi.sessionparams.operation):
+            // the new-API session path is rejected by this HAL, but CamX may
+            // honor the key on the record request itself (GCam-recovered id).
+            runCatching {
+                builder.set(
+                    CaptureRequest.Key<Int>("com.xiaomi.sessionparams.operation", Int::class.java),
+                    config.sessionOperationMode,
+                )
+                VerboseLog.i(TAG, "vendor opMode set on record request: ${config.sessionOperationMode}")
+            }.onFailure { Log.w(TAG, "vendor opMode request key rejected: ${it.message}") }
         }
         if (torchOn) {
             builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH)
