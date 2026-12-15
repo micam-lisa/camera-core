@@ -200,7 +200,11 @@ class CameraCore(private val context: Context) {
                     device.close()
                     if (cameraDevice === device) cameraDevice = null
                     synchronized(captureQueue) { captureQueue.finishBinding() }
-                    drainCaptureQueue()
+                    try {
+                        drainCaptureQueue()
+                    } catch (e: SecurityException) {
+                        Log.e(TAG, "drain denied", e)
+                    }
                 }
 
                 override fun onError(device: CameraDevice, error: Int) {
@@ -210,7 +214,11 @@ class CameraCore(private val context: Context) {
                     Log.e(TAG, "camera device error", err)
                     synchronized(captureQueue) { captureQueue.finishBinding() }
                     onError(err)
-                    drainCaptureQueue()
+                    try {
+                        drainCaptureQueue()
+                    } catch (e: SecurityException) {
+                        Log.e(TAG, "drain denied", e)
+                    }
                 }
             }, cameraHandler)
         }.onFailure {
