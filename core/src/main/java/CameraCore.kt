@@ -114,6 +114,13 @@ class CameraCore(private val context: Context) {
         lastPreviewView = previewView
         lastConfig = config
         synchronized(captureQueue) {
+            if (captureQueue.binding && !captureQueue.captureInFlight) {
+                // Coalesce rapid rebinds (lens/mode storms): keep only the
+                // latest config; it runs when the current bind finishes.
+                deferredBind = DeferredBind(lifecycleOwner, previewView, config, onReady, onError)
+                Log.i(TAG, "bind coalesced (latest config wins)")
+                return
+            }
             if (captureQueue.captureInFlight) {
                 // Rebinds abort in-flight stills on this HAL (session teardown
                 // kills the pending capture). Serialize: run this bind after
@@ -307,7 +314,7 @@ class CameraCore(private val context: Context) {
     @androidx.annotation.RequiresPermission(android.Manifest.permission.CAMERA)
     private fun maybeRunDeferredBind() {
         synchronized(captureQueue) {
-            if (captureQueue.captureInFlight || captureQueue.pendingCount > 0) return
+            if (captureQueue.binding || captureQueue.captureInFlight || captureQueue.pendingCount > 0) return
             val pending = deferredBind ?: return
             deferredBind = null
             Log.i(TAG, "running deferred bind (capture idle)")
@@ -460,6 +467,11 @@ class CameraCore(private val context: Context) {
                 runCatching { onReady() }
                     .onFailure { Log.e(TAG, "onReady callback failed", it) }
                 drainCaptureQueue()
+                try {
+                    maybeRunDeferredBind()
+                } catch (e: SecurityException) {
+                    Log.e(TAG, "deferred bind denied", e)
+                }
             }
 
             override fun onConfigureFailed(session: CameraCaptureSession) {
