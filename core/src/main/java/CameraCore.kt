@@ -313,7 +313,7 @@ class CameraCore(private val context: Context) {
         // Explicit stream use cases: CamX derives its session operation mode
         // from them; the DEFAULT use case is rejected for still+preview
         // combos on lisa (observed configure failures, 2026-12-15).
-        fun outputConfig(surface: Surface, useCase: Int): android.hardware.camera2.params.OutputConfiguration {
+        fun outputConfig(surface: Surface, useCase: Long): android.hardware.camera2.params.OutputConfiguration {
             val oc = android.hardware.camera2.params.OutputConfiguration(surface)
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
                 oc.setStreamUseCase(useCase)
@@ -321,12 +321,12 @@ class CameraCore(private val context: Context) {
             return oc
         }
         val outputConfigs = mutableListOf<android.hardware.camera2.params.OutputConfiguration>()
-        outputConfigs.add(outputConfig(pSurface, android.hardware.camera2.params.StreamUseCase.PREVIEW))
-        outputConfigs.add(outputConfig(reader.surface, android.hardware.camera2.params.StreamUseCase.STILL_CAPTURE))
+        outputConfigs.add(outputConfig(pSurface, 1L /* USE_CASE_PREVIEW */))
+        outputConfigs.add(outputConfig(reader.surface, 2L /* USE_CASE_STILL_CAPTURE */))
         if (recordingSurface != null) {
-            outputConfigs.add(outputConfig(recordingSurface, android.hardware.camera2.params.StreamUseCase.VIDEO_RECORD))
+            outputConfigs.add(outputConfig(recordingSurface, 3L /* USE_CASE_VIDEO_RECORD */))
         }
-        analysisReader?.let { outputConfigs.add(outputConfig(it.surface, android.hardware.camera2.params.StreamUseCase.PREVIEW)) }
+        analysisReader?.let { outputConfigs.add(outputConfig(it.surface, 1L /* USE_CASE_PREVIEW */)) }
         val sessionConfig = SessionConfiguration(
             SessionConfiguration.SESSION_REGULAR,
             outputConfigs,
