@@ -260,5 +260,43 @@ object PostProcess {
         ok
     }.onFailure { Log.w(TAG, "document warp failed: ${it.message}") }.getOrDefault(false)
 
+    /** Beauty skin-smoothing inside a fractional rect (0..1 coords). */
+    fun applyBeautySmooth(jpeg: File, l: Float, t: Float, r: Float, b: Float): Boolean = runCatching {
+        val bmp = BitmapFactory.decodeFile(jpeg.absolutePath) ?: return false
+        val w = bmp.width; val h = bmp.height
+        val pixels = IntArray(w * h)
+        bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+        val smoothed = FaceEffects.smoothRegion(
+            pixels, w, h,
+            (l * w).toInt(), (t * h).toInt(), (r * w).toInt(), (b * h).toInt(),
+        )
+        bmp.setPixels(smoothed, 0, w, 0, 0, w, h)
+        val ok = bmp.compress(Bitmap.CompressFormat.JPEG, 92, FileOutputStream(jpeg))
+        bmp.recycle()
+        ok
+    }.onFailure { Log.w(TAG, "beauty smooth failed: ${it.message}") }.getOrDefault(false)
+
+    /** Two-shot clone composite (static camera; plate + subject JPEGs). */
+    fun cloneCompositeFiles(plateJpeg: File, subjectJpeg: File, outJpeg: File): Boolean = runCatching {
+        val plate = BitmapFactory.decodeFile(plateJpeg.absolutePath) ?: return false
+        val subject = BitmapFactory.decodeFile(subjectJpeg.absolutePath) ?: run {
+            plate.recycle(); return false
+        }
+        val w = minOf(plate.width, subject.width); val h = minOf(plate.height, subject.height)
+        fun argb(bmp: android.graphics.Bitmap): IntArray {
+            val px = IntArray(w * h)
+            // centre-crop sample region implicitly by reading top-left w*h block
+            val tmp = IntArray(bmp.width * bmp.height)
+            bmp.getPixels(tmp, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+            for (y in 0 until h) for (x in 0 until w) px[y * w + x] = tmp[y * bmp.width + x]
+            return px
+        }
+        val merged = CloneComposite.composite(argb(plate), argb(subject))
+        val out = Bitmap.createBitmap(merged, w, h, Bitmap.Config.ARGB_8888)
+        val ok = out.compress(Bitmap.CompressFormat.JPEG, 92, FileOutputStream(outJpeg))
+        plate.recycle(); subject.recycle(); out.recycle()
+        ok
+    }.onFailure { Log.w(TAG, "clone composite failed: ${it.message}") }.getOrDefault(false)
+
     private const val TAG = "PostProcess"
 }

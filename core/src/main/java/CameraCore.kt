@@ -46,6 +46,9 @@ import java.util.concurrent.Executors
 @androidx.annotation.OptIn(androidx.camera.camera2.interop.ExperimentalCamera2Interop::class)
 class CameraCore(private val context: Context) {
 
+    private var lastLifecycleOwner: LifecycleOwner? = null
+    private var lastPreviewView: PreviewView? = null
+    private var lastConfig: CoreConfig? = null
     private var provider: ProcessCameraProvider? = null
     private var camera: Camera? = null
     private var imageCapture: ImageCapture? = null
@@ -76,6 +79,12 @@ class CameraCore(private val context: Context) {
     var onBarcode: ((String) -> Unit)? = null
     private var barcodeAnalyzer: BarcodeAnalyzer? = null
 
+    /** Face analysis (smile/beauty/auto-zoom); set before bind(). */
+    var faceAnalysisEnabled: Boolean = false
+    var onFace: ((android.graphics.Rect, Float, Int, Int) -> Unit)? = null
+    private var faceAnalyzer: FaceAnalyzer? = null
+    private var dollyRunnable: Runnable? = null
+
     /** Bind (or rebind) a session. Main-thread only (CameraX requirement). */
     fun bind(
         lifecycleOwner: LifecycleOwner,
@@ -84,6 +93,9 @@ class CameraCore(private val context: Context) {
         onReady: () -> Unit = {},
         onError: (Throwable) -> Unit = {},
     ) {
+        lastLifecycleOwner = lifecycleOwner
+        lastPreviewView = previewView
+        lastConfig = config
         synchronized(captureQueue) { captureQueue.onBindingStarted() }
         val future = ProcessCameraProvider.getInstance(context)
         // Non-blocking completion: blocking get() on the main executor can
@@ -186,6 +198,23 @@ class CameraCore(private val context: Context) {
                     val useCases = mutableListOf<androidx.camera.core.UseCase>(
                         preview, capture, video,
                     )
+                    if (faceAnalysisEnabled && config.mode != CameraMode.BARCODE) {
+                        faceAnalyzer?.close()
+                        val fa = FaceAnalyzer { rect, smile, iw, ih ->
+                            onFace?.invoke(rect, smile, iw, ih)
+                        }
+                        faceAnalyzer = fa
+                        if (fa.isAvailable) {
+                            val analysis = ImageAnalysis.Builder()
+                                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                                .build()
+                            analysis.setAnalyzer(captureExecutor, fa)
+                            useCases.add(analysis)
+                            Log.i(TAG, "face analysis use-case attached")
+                        } else {
+                            Log.w(TAG, "face analysis unavailable (ML Kit); continuing without")
+                        }
+                    }
                     if (config.mode == CameraMode.BARCODE) {
                         barcodeAnalyzer?.close()
                         val analyzer = BarcodeAnalyzer { code -> onBarcode?.invoke(code) }
@@ -424,29 +453,38 @@ class CameraCore(private val context: Context) {
      * HDR bracket (app-layer AlgoUp-HDR equivalent): capture −2/0/+2 EV via
      * CameraX exposure compensation and merge. Resets compensation to 0.
      */
+    /**
+     * HDR bracket via manual-exposure rebinds (CameraX 1.4.2 has no
+     * exposure-compensation control): −2/0/+2 EV around an 8 ms base,
+     * rebinding per bracket, then weighted merge. Restores the prior config.
+     */
     fun takeHdrBracket(dir: File, prefix: String, onDone: (File?) -> Unit) {
         dir.mkdirs()
-        val control = camera?.cameraControl
-        if (control == null) {
+        val owner = lastLifecycleOwner
+        val preview = lastPreviewView
+        val base = lastConfig
+        if (owner == null || preview == null || base == null) {
             onDone(null); return
         }
         val files = mutableListOf<File>()
         val evs = listOf(-2, 0, 2)
+        val baseNs = (base.manualExposureNs ?: 8_000_000L).coerceIn(100_000L, 1_000_000_000L)
         fun next(index: Int) {
             if (index >= evs.size) {
-                control.setExposureCompensation(0)
+                bind(owner, preview, base) // restore prior session
                 val out = File(dir, "${prefix}_hdr.jpg")
                 val ok = files.size == 3 && PostProcess.mergeHdrFiles(files, out)
                 onDone(if (ok) out else files.getOrNull(1))
                 return
             }
-            val future = control.setExposureCompensation(evs[index])
-            future.addListener({
+            val ns = (baseNs * Math.pow(2.0, evs[index].toDouble())).toLong()
+                .coerceIn(100_000L, 1_000_000_000L)
+            bind(owner, preview, base.copy(mode = CameraMode.PRO, manualExposureNs = ns)) {
                 takePhoto(File(dir, "${prefix}_ev${evs[index]}.jpg")) { saved ->
-                    if (saved != null) files.add(saved) else files.add(File(dir, "missing_$index.jpg"))
+                    if (saved != null) files.add(saved)
                     next(index + 1)
                 }
-            }, ContextCompat.getMainExecutor(context))
+            }
         }
         next(0)
     }
@@ -536,7 +574,42 @@ class CameraCore(private val context: Context) {
             pending
         }
 
+    /**
+     * Record with a synchronised zoom ramp (app-layer dolly-zoom
+     * approximation, feature-matrix row 32): zoom animates
+     * [fromRatio] -> [toRatio] over [durationMs] during recording.
+     */
+    fun startRecordingDolly(
+        file: File,
+        withAudio: Boolean = true,
+        fromRatio: Float = 1f,
+        toRatio: Float = 2.5f,
+        durationMs: Long = 6000,
+        onEvent: (VideoRecordEvent) -> Unit = {},
+    ) {
+        startRecording(file, withAudio) { event ->
+            if (event is VideoRecordEvent.Finalize) {
+                dollyRunnable?.let { mainHandler.removeCallbacks(it) }
+                dollyRunnable = null
+            }
+            onEvent(event)
+        }
+        val startNs = System.nanoTime()
+        val ramp = object : Runnable {
+            override fun run() {
+                val elapsedMs = (System.nanoTime() - startNs) / 1_000_000
+                val f = (elapsedMs.toFloat() / durationMs).coerceIn(0f, 1f)
+                setZoom(fromRatio + (toRatio - fromRatio) * f)
+                if (f < 1f && recording != null) mainHandler.postDelayed(this, 100)
+            }
+        }
+        dollyRunnable = ramp
+        mainHandler.post(ramp)
+    }
+
     fun stopRecording() {
+        dollyRunnable?.let { mainHandler.removeCallbacks(it) }
+        dollyRunnable = null
         recording?.stop()
         recording = null
     }

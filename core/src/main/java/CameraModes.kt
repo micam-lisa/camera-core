@@ -15,6 +15,7 @@ enum class CameraMode(val label: String) {
     TIMELAPSE("Time-Lapse"),
     PANORAMA("Pano"),
     BARCODE("Scan"),
+    CLONE("Clone"),
 }
 
 /**
