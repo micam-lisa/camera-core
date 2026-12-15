@@ -55,6 +55,7 @@ class CameraCore(private val context: Context) {
     private var lastConfig: CoreConfig? = null
     private var activeCameraId: String? = null
     private var previewSurface: Surface? = null
+    private var activeReaderFormat: Int = ImageFormat.JPEG
     private var currentRequestBuilder: CaptureRequest.Builder? = null
     private var zoomRatio: Float = 1f
     private var aeExposureCompensation: Int = 0
@@ -295,6 +296,7 @@ class CameraCore(private val context: Context) {
             if (config.useHeic) Log.w(TAG, "HEIC requested but not advertised; JPEG fallback")
             ImageFormat.JPEG
         }
+        activeReaderFormat = readerFormat
         val effectiveStill = stillOverride ?: stillSize
         val reader = ImageReader.newInstance(effectiveStill.width, effectiveStill.height, readerFormat, 2)
         reader.setOnImageAvailableListener({ r ->
@@ -608,10 +610,21 @@ class CameraCore(private val context: Context) {
         }
     }
 
+    private fun File.copyForRequest(request: PendingCapture): File {
+        pendingStill = request.copy(file = this)
+        return this
+    }
+
     private fun completeStill(jpegBytes: ByteArray) {
         val request = pendingStill ?: return
         val generation = pendingGeneration
-        val file = request.file
+        // Honour actual reader format: a JPEG fallback must not keep a
+        // .heic name (observed on lisa: HEIC unadvertised on logical cam).
+        var file = request.file
+        if (activeReaderFormat == ImageFormat.JPEG && file.name.endsWith(".heic")) {
+            val renamed = File(file.parentFile, file.name.removeSuffix(".heic") + ".jpg")
+            file = renamed.copyForRequest(request)
+        }
         runCatching {
             file.parentFile?.mkdirs()
             file.writeBytes(jpegBytes)
