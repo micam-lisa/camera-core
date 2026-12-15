@@ -198,5 +198,67 @@ object PostProcess {
         return (0xFF shl 24) or (r shl 16) or (g shl 8) or bl
     }
 
+    /** Mean-stack frame files into [outJpeg] (MFNR-lite, static scene). */
+    fun averageStackFiles(frames: List<File>, outJpeg: File): Boolean = runCatching {
+        val bitmaps = frames.mapNotNull { BitmapFactory.decodeFile(it.absolutePath) }
+        require(bitmaps.isNotEmpty()) { "no decodable frames" }
+        val w = bitmaps.first().width; val h = bitmaps.first().height
+        val arrays = bitmaps.map { bmp ->
+            val px = IntArray(w * h)
+            bmp.getPixels(px, 0, w, 0, 0, w, h)
+            px
+        }
+        val merged = HdrAndStack.averageStack(arrays)
+        val out = Bitmap.createBitmap(merged, w, h, Bitmap.Config.ARGB_8888)
+        val ok = out.compress(Bitmap.CompressFormat.JPEG, 92, FileOutputStream(outJpeg))
+        bitmaps.forEach { it.recycle() }; out.recycle()
+        ok
+    }.onFailure { Log.w(TAG, "average stack failed: ${it.message}") }.getOrDefault(false)
+
+    /** Merge −2/0/+2 EV bracket files into [outJpeg] (app-layer HDR). */
+    fun mergeHdrFiles(brackets: List<File>, outJpeg: File): Boolean = runCatching {
+        require(brackets.size == 3) { "need exactly 3 brackets" }
+        val bitmaps = brackets.mapNotNull { BitmapFactory.decodeFile(it.absolutePath) }
+        require(bitmaps.size == 3) { "undecodable bracket frame" }
+        val w = bitmaps.first().width; val h = bitmaps.first().height
+        val arrays = bitmaps.map { bmp ->
+            val px = IntArray(w * h)
+            bmp.getPixels(px, 0, w, 0, 0, w, h)
+            px
+        }
+        val merged = HdrAndStack.mergeHdr(arrays)
+        val out = Bitmap.createBitmap(merged, w, h, Bitmap.Config.ARGB_8888)
+        val ok = out.compress(Bitmap.CompressFormat.JPEG, 92, FileOutputStream(outJpeg))
+        bitmaps.forEach { it.recycle() }; out.recycle()
+        ok
+    }.onFailure { Log.w(TAG, "hdr merge failed: ${it.message}") }.getOrDefault(false)
+
+    /**
+     * Full document scan: perspective-warp the detected quad (downscaled
+     * detection, full-res warp sampling nearest) then enhance. Falls back
+     * to plain enhancement when no quad is found.
+     */
+    fun warpDocument(jpeg: File, threshold: Int? = 128): Boolean = runCatching {
+        val bmp = BitmapFactory.decodeFile(jpeg.absolutePath) ?: return false
+        val w = bmp.width; val h = bmp.height
+        val px = IntArray(w * h)
+        bmp.getPixels(px, 0, w, 0, 0, w, h)
+        val gray = DocumentPerspective.toGrayscale(px)
+        val quad = DocumentPerspective.detectQuad(gray, w, h)
+            ?: return applyDocumentEnhance(jpeg, threshold)
+        val (warped, size) = DocumentPerspective.warp(gray, w, h, quad) ?: return false
+        val enhanced = DocumentEnhance.enhance(
+            IntArray(warped.size) { i ->
+                val v = warped[i]
+                (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+            },
+            threshold,
+        )
+        val out = Bitmap.createBitmap(enhanced, size.first, size.second, Bitmap.Config.ARGB_8888)
+        val ok = out.compress(Bitmap.CompressFormat.JPEG, 92, FileOutputStream(jpeg))
+        bmp.recycle(); out.recycle()
+        ok
+    }.onFailure { Log.w(TAG, "document warp failed: ${it.message}") }.getOrDefault(false)
+
     private const val TAG = "PostProcess"
 }

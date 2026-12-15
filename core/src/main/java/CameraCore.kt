@@ -396,6 +396,61 @@ class CameraCore(private val context: Context) {
         next(0)
     }
 
+    /**
+     * Night stack (app-layer Super Night equivalent): burst [count] frames
+     * and mean-stack them (static scene; replaces in-HAL MFNR fusion).
+     */
+    fun takeNightStack(
+        count: Int = 4,
+        dir: File,
+        prefix: String,
+        onDone: (File?) -> Unit,
+    ) {
+        dir.mkdirs()
+        val frames = mutableListOf<File>()
+        var completed = 0
+        takeBurst(count, dir, prefix) { saved ->
+            if (saved != null) frames.add(saved)
+            completed++
+            if (completed >= count) {
+                val out = File(dir, "${prefix}_night.jpg")
+                val ok = frames.size >= 2 && PostProcess.averageStackFiles(frames, out)
+                onDone(if (ok) out else frames.firstOrNull())
+            }
+        }
+    }
+
+    /**
+     * HDR bracket (app-layer AlgoUp-HDR equivalent): capture −2/0/+2 EV via
+     * CameraX exposure compensation and merge. Resets compensation to 0.
+     */
+    fun takeHdrBracket(dir: File, prefix: String, onDone: (File?) -> Unit) {
+        dir.mkdirs()
+        val control = camera?.cameraControl
+        if (control == null) {
+            onDone(null); return
+        }
+        val files = mutableListOf<File>()
+        val evs = listOf(-2, 0, 2)
+        fun next(index: Int) {
+            if (index >= evs.size) {
+                control.setExposureCompensation(0)
+                val out = File(dir, "${prefix}_hdr.jpg")
+                val ok = files.size == 3 && PostProcess.mergeHdrFiles(files, out)
+                onDone(if (ok) out else files.getOrNull(1))
+                return
+            }
+            val future = control.setExposureCompensation(evs[index])
+            future.addListener({
+                takePhoto(File(dir, "${prefix}_ev${evs[index]}.jpg")) { saved ->
+                    if (saved != null) files.add(saved) else files.add(File(dir, "missing_$index.jpg"))
+                    next(index + 1)
+                }
+            }, ContextCompat.getMainExecutor(context))
+        }
+        next(0)
+    }
+
     /** Time-lapse: one frame every [intervalMs] until [stopTimelapse]. */
     fun startTimelapse(intervalMs: Long, dir: File, prefix: String, onFrame: (File?) -> Unit) {
         stopTimelapse()
