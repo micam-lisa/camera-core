@@ -833,6 +833,7 @@ class CameraCore(private val context: Context) {
         dollyRunnable?.let { mainHandler.removeCallbacks(it) }
         dollyRunnable = null
         val cb = recordingFinishedCallback
+        recordingFinishedCallback = null
         stopRecordingInternal()
         cb?.invoke()
     }
