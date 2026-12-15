@@ -68,6 +68,7 @@ class CameraCore(private val context: Context) {
     private var cropOffsetX: Float = 0f
     private var cropOffsetY: Float = 0f
     private var sensorActiveArray: android.graphics.Rect? = null
+    private var cachedSensorOrientation: Int = 90
 
     private var cameraThread = HandlerThread("camera2-bg").apply { start() }
     private var cameraHandler = Handler(cameraThread.looper)
@@ -354,6 +355,8 @@ class CameraCore(private val context: Context) {
         val device = cameraDevice ?: return
         val characteristics = cameraManager.getCameraCharacteristics(device.id)
         sensorActiveArray = characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+        cachedSensorOrientation =
+            characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
         val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
 
         // Preview surface (create/reuse TextureView surface).
@@ -374,9 +377,11 @@ class CameraCore(private val context: Context) {
             else -> previewSize
         }
         surfaceTexture.setDefaultBufferSize(effectivePreviewSize.width, effectivePreviewSize.height)
+        previewBufferSize = effectivePreviewSize.width to effectivePreviewSize.height
         previewSurface?.release()
         val pSurface = Surface(surfaceTexture)
         previewSurface = pSurface
+        configurePreviewTransform(previewView)
 
         // Still reader (JPEG, or HEIC when requested + advertised).
         imageReader?.close()
@@ -523,6 +528,75 @@ class CameraCore(private val context: Context) {
                 drainCaptureQueue()
             }
     }
+
+    /** Display rotation in degrees (0/90/180/270 from natural orientation). */
+    private fun displayRotationDegrees(): Int {
+        @Suppress("DEPRECATION")
+        val rotation = (context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager)
+            .defaultDisplay.rotation
+        return when (rotation) {
+            android.view.Surface.ROTATION_90 -> 90
+            android.view.Surface.ROTATION_180 -> 180
+            android.view.Surface.ROTATION_270 -> 270
+            else -> 0
+        }
+    }
+
+    /** JPEG/orientation-hint degrees for the current facing + display rotation. */
+    private fun jpegOrientationDegrees(facingBack: Boolean): Int {
+        val display = displayRotationDegrees()
+        return if (facingBack) {
+            (cachedSensorOrientation - display + 360) % 360
+        } else {
+            (cachedSensorOrientation + display) % 360
+        }
+    }
+
+    /** Canonical Camera2 preview transform (corrects sensor rotation/stretch). */
+    private fun configurePreviewTransform(textureView: TextureView) {
+        val rotation = displayRotationDegrees()
+        if (rotation == 0) {
+            textureView.setTransform(null)
+            return
+        }
+        val viewW = textureView.width.toFloat()
+        val viewH = textureView.height.toFloat()
+        if (viewW <= 0f || viewH <= 0f) return
+        val bufferW = previewSurfaceSizeWidth().toFloat()
+        val bufferH = previewSurfaceSizeHeight().toFloat()
+        if (bufferW <= 0f || bufferH <= 0f) return
+        val matrix = android.graphics.Matrix()
+        val viewRect = android.graphics.RectF(0f, 0f, viewW, viewH)
+        val bufferRect = android.graphics.RectF(0f, 0f, bufferW, bufferH)
+        val centerX = viewRect.centerX()
+        val centerY = viewRect.centerY()
+        if (rotation == 90 || rotation == 270) {
+            bufferRect.offset(centerX - bufferRect.centerX(), centerY - bufferRect.centerY())
+            matrix.setRectToRect(viewRect, bufferRect, android.graphics.Matrix.ScaleToFit.FILL)
+            val scale = maxOf(viewH / bufferRect.height(), viewW / bufferRect.width())
+            matrix.postScale(scale, scale, centerX, centerY)
+            matrix.postRotate(rotation.toFloat(), centerX, centerY)
+        } else if (rotation == 180) {
+            matrix.postRotate(180f, centerX, centerY)
+        }
+        textureView.setTransform(matrix)
+        VerboseLog.i(TAG, "preview transform rotation=$rotation sensor=$cachedSensorOrientation")
+    }
+
+    private fun previewSurfaceSizeWidth(): Int =
+        runCatching { previewViewSurfaceTextureSize()?.first }?.getOrNull() ?: 0
+
+    private fun previewSurfaceSizeHeight(): Int =
+        runCatching { previewViewSurfaceTextureSize()?.second }?.getOrNull() ?: 0
+
+    private fun previewViewSurfaceTextureSize(): Pair<Int, Int>? {
+        val st = lastPreviewView?.surfaceTexture ?: return null
+        // TextureView buffer size was set via setDefaultBufferSize in createSession;
+        // approximate from the tag we stored alongside the surface.
+        return previewBufferSize
+    }
+
+    private var previewBufferSize: Pair<Int, Int>? = null
 
     private fun buildRequest(
         config: CoreConfig,
@@ -770,7 +844,7 @@ class CameraCore(private val context: Context) {
         val builder = buildRequest(config, device, previewSurface ?: Surface(SurfaceTexture(0)), false, stillTarget = imageReader?.surface)
         // Still capture template overrides for JPEG quality/orientation.
         builder.set(CaptureRequest.JPEG_QUALITY, 95.toByte())
-        builder.set(CaptureRequest.JPEG_ORIENTATION, 0)
+        builder.set(CaptureRequest.JPEG_ORIENTATION, jpegOrientationDegrees(config.facingBack))
         VerboseLog.i(TAG, "still submit file=${request.file.name} gen=$generation attempts=${request.attempts}")
         runCatching {
             session.capture(builder.build(), null, cameraHandler)
@@ -1040,7 +1114,7 @@ class CameraCore(private val context: Context) {
                 setVideoEncoder(MediaRecorder.VideoEncoder.H264)
                 if (withAudio) runCatching { setAudioEncoder(MediaRecorder.AudioEncoder.AAC) }
                 config.videoFps?.let { runCatching { setVideoFrameRate(it) } }
-                setOrientationHint(0)
+                setOrientationHint(jpegOrientationDegrees(config.facingBack))
                 prepare()
             }
         }.onFailure { Log.e(TAG, "recorder prepare failed (size=${size.width}x${size.height} audio=$withAudio)", it) }
