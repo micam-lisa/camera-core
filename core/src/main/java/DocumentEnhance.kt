@@ -26,10 +26,11 @@ object DocumentEnhance {
             if (lum > max) max = lum
         }
         val range = (max - min).coerceAtLeast(1)
+        val stretch = range >= 16 // near-flat scans: keep luma (avoid crush-to-black)
         val out = IntArray(pixels.size)
         for (i in pixels.indices) {
             val alpha = pixels[i] and 0xFF000000.toInt()
-            var v = ((gray[i] - min) * 255 / range).coerceIn(0, 255)
+            var v = if (stretch) ((gray[i] - min) * 255 / range).coerceIn(0, 255) else gray[i]
             if (threshold != null) {
                 v = if (v >= threshold.coerceIn(0, 255)) 255 else 0
             }
