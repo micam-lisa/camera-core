@@ -30,7 +30,7 @@ object ColorFilters {
         var g = (argb shr 8) and 0xFF
         var b = argb and 0xFF
         when (filter) {
-            ColorFilter.NONE -> Unit
+            ColorFilter.NONE, ColorFilter.GLOW -> Unit
             ColorFilter.MONO -> {
                 val lum = (0.299 * r + 0.587 * g + 0.114 * b).roundToInt()
                 r = lum; g = lum; b = lum
