@@ -355,15 +355,19 @@ class CameraCore(private val context: Context) {
                     currentRequestBuilder = builder
                     session.setRepeatingRequest(builder.build(), null, cameraHandler)
                     Log.i(TAG, "prepared session mode=${config.mode} cam=${device.id}")
-                    synchronized(captureQueue) { captureQueue.finishBinding() }
-                    onReady()
-                    drainCaptureQueue()
                 }.onFailure {
                     Log.e(TAG, "start preview failed", it)
                     synchronized(captureQueue) { captureQueue.finishBinding() }
                     onError(it)
                     drainCaptureQueue()
+                    return
                 }
+                // onReady may touch UI (callers hop threads themselves); never
+                // let its exceptions masquerade as preview-start failures.
+                synchronized(captureQueue) { captureQueue.finishBinding() }
+                runCatching { onReady() }
+                    .onFailure { Log.e(TAG, "onReady callback failed", it) }
+                drainCaptureQueue()
             }
 
             override fun onConfigureFailed(session: CameraCaptureSession) {
@@ -761,7 +765,6 @@ class CameraCore(private val context: Context) {
 
     // -- video ----------------------------------------------------------------
 
-    @Suppress("DEPRECATION")
     fun startRecording(file: File, withAudio: Boolean = true, onFinished: () -> Unit = {}) {
         val device = cameraDevice
         val previewView = lastPreviewView
@@ -774,42 +777,69 @@ class CameraCore(private val context: Context) {
         stopRecordingInternal()
         file.parentFile?.mkdirs()
         recordingFile = file
-        val recorder = MediaRecorder().apply {
-            // No setCamera(): Camera2 session drives the recorder surface directly.
-            if (withAudio &&
-                ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) ==
-                PackageManager.PERMISSION_GRANTED
-            ) {
-                setAudioSource(MediaRecorder.AudioSource.MIC)
+        recordingFinishedCallback = onFinished
+        val recorder = buildRecorder(device, config, file, withAudio)
+        if (recorder == null && withAudio) {
+            Log.w(TAG, "recorder prepare failed with audio; retrying video-only")
+            val retry = buildRecorder(device, config, file, withAudio = false)
+            if (retry == null) {
+                recordingFinishedCallback = null
+                onFinished()
+                return
             }
-            setVideoSource(MediaRecorder.VideoSource.SURFACE)
-            setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            setOutputFile(file.absolutePath)
-            val size = chooseVideoSize(config, device.id)
-            setVideoSize(size.width, size.height)
-            setVideoEncoder(MediaRecorder.VideoEncoder.H264)
-            if (withAudio) runCatching { setAudioEncoder(MediaRecorder.AudioEncoder.AAC) }
-            config.videoFps?.let { runCatching { setVideoFrameRate(it) } }
-            setOrientationHint(0)
-            prepare()
+            startRecorderSession(retry, file, previewView, config)
+            return
         }
+        if (recorder == null) {
+            recordingFinishedCallback = null
+            onFinished()
+            return
+        }
+        startRecorderSession(recorder, file, previewView, config)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun buildRecorder(device: CameraDevice, config: CoreConfig, file: File, withAudio: Boolean): MediaRecorder? {
+        val size = chooseVideoSize(config, device.id)
+        return runCatching {
+            MediaRecorder().apply {
+                // No setCamera(): Camera2 session drives the recorder surface.
+                if (withAudio &&
+                    ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    setAudioSource(MediaRecorder.AudioSource.MIC)
+                }
+                setVideoSource(MediaRecorder.VideoSource.SURFACE)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setOutputFile(file.absolutePath)
+                setVideoSize(size.width, size.height)
+                setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+                if (withAudio) runCatching { setAudioEncoder(MediaRecorder.AudioEncoder.AAC) }
+                config.videoFps?.let { runCatching { setVideoFrameRate(it) } }
+                setOrientationHint(0)
+                prepare()
+            }
+        }.onFailure { Log.e(TAG, "recorder prepare failed (size=${size.width}x${size.height} audio=$withAudio)", it) }
+            .getOrNull()
+    }
+
+    private fun startRecorderSession(
+        recorder: MediaRecorder, file: File, previewView: TextureView, config: CoreConfig,
+    ) {
         mediaRecorder = recorder
-        // Recreate session with recorder surface, then start.
         createSession(config, previewView, onReady = {
             runCatching {
                 recorder.start()
                 Log.i(TAG, "recording -> ${file.absolutePath}")
             }.onFailure {
                 Log.e(TAG, "recorder start failed", it)
-                stopRecordingInternal()
-                onFinished()
+                stopRecording()
             }
         }, onError = { err ->
             Log.e(TAG, "record session failed", err)
-            stopRecordingInternal()
-            onFinished()
+            stopRecording()
         }, recordingSurface = recorder.surface)
-        recordingFinishedCallback = onFinished
     }
 
     private var recordingFinishedCallback: (() -> Unit)? = null
