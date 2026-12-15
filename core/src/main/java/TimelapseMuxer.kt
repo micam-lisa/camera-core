@@ -58,7 +58,7 @@ object TimelapseMuxer {
             enc.start()
 
             outMp4.parentFile?.mkdirs()
-            muxer = MediaMuxer(outMp4.absolutePath, 0 /* MUXER_OUTPUT_MPEG_4 */)
+            muxer = MediaMuxer(outMp4.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             val mux = muxer!!
             var trackIndex = -1
             var muxerStarted = false
