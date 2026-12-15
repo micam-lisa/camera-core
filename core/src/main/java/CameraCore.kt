@@ -294,7 +294,12 @@ class CameraCore(private val context: Context) {
             Log.i(TAG, "running deferred bind (capture idle)")
             // Posted to main to keep bind() thread contract simple.
             mainHandler.post {
-                bind(pending.lifecycleOwner, pending.previewView, pending.config, pending.onReady, pending.onError)
+                try {
+                    bind(pending.lifecycleOwner, pending.previewView, pending.config, pending.onReady, pending.onError)
+                } catch (e: SecurityException) {
+                    Log.e(TAG, "deferred bind denied", e)
+                    pending.onError(e)
+                }
             }
         }
     }
