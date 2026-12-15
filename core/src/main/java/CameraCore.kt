@@ -90,6 +90,7 @@ class CameraCore(private val context: Context) {
 
     // -- binding ------------------------------------------------------------
 
+    @androidx.annotation.RequiresPermission(android.Manifest.permission.CAMERA)
     fun bind(
         lifecycleOwner: LifecycleOwner,
         previewView: TextureView,
