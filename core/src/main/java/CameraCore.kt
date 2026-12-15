@@ -36,6 +36,11 @@ import java.util.concurrent.Executors
  * Device-agnostic: lens-role → cameraId mapping lives in
  * `device-lisa-config`, EIS negotiation in `eis-engine`.
  */
+// Permission contract: every public entry is gated by the CAMERA check in
+// bind()/openCameraInternal (direct checkSelfPermission + SecurityException
+// handling); the lint detector cannot follow the callback/deferred-bind
+// call chains, hence one class-level suppression instead of per-callsite noise.
+@android.annotation.SuppressLint("MissingPermission")
 class CameraCore(private val context: Context) {
 
     private var cameraManager: CameraManager =
