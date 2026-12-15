@@ -235,9 +235,12 @@ class CameraCore(private val context: Context) {
         // Preview surface (create/reuse TextureView surface).
         val surfaceTexture = previewView.surfaceTexture ?:
             SurfaceTexture(0).also { previewView.setSurfaceTexture(it) }
+        // Preview independent of still size: asking for the max JPEG size
+        // (3472x3472) as preview makes the concurrent stream combination
+        // exceed CamX limits -> onConfigureFailed (observed on lisa).
         val previewSize = chooseSize(
             map?.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty(),
-            config.jpegWidth ?: 1920, config.jpegHeight ?: 1080,
+            1920, 1080,
         ) ?: android.util.Size(1280, 720)
         surfaceTexture.setDefaultBufferSize(previewSize.width, previewSize.height)
         previewSurface?.release()
