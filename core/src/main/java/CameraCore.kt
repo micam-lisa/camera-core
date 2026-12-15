@@ -291,6 +291,19 @@ class CameraCore(private val context: Context) {
         }
         val requested = config.cameraId?.takeIf { it in ids }
         val ordered = mutableListOf<String>()
+        if (!config.facingBack) {
+            // Front: physical front camera first (id1) — the type-7 front
+            // logical (id7) intermittently rejects session configuration on
+            // lisa's CamX; the physical front configures reliably. Logical
+            // remains the fallback candidate below.
+            val physicalFront = ids.firstOrNull { id ->
+                val ch = cameraManager.getCameraCharacteristics(id)
+                ch.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT &&
+                    (ch.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+                        ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA) != true)
+            }
+            physicalFront?.let { ordered.add(it) }
+        }
         if (requested != null && logical != null && focal(requested) != focal(logical)) {
             ordered.add(requested)
         }
