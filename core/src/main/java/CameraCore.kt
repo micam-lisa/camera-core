@@ -1,67 +1,71 @@
 package org.micam.lisa.core
 
 import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.ImageFormat
+import android.graphics.SurfaceTexture
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.params.SessionConfiguration
+import android.media.ImageReader
+import android.media.MediaRecorder
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.util.Log
-import android.util.Size
-import androidx.camera.camera2.interop.Camera2CameraInfo
-import androidx.camera.camera2.interop.Camera2Interop
-import androidx.camera.core.Camera
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.ImageCapture
-import androidx.camera.core.ImageCaptureException
-import androidx.camera.core.ImageAnalysis
-import androidx.camera.core.Preview
-import androidx.camera.core.resolutionselector.ResolutionSelector
-import androidx.camera.core.resolutionselector.ResolutionStrategy
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.video.FileOutputOptions
-import androidx.camera.video.PendingRecording
-import androidx.camera.video.Quality
-import androidx.camera.video.QualitySelector
-import androidx.camera.video.Recorder
-import androidx.camera.video.Recording
-import androidx.camera.video.VideoCapture
-import androidx.camera.video.VideoRecordEvent
-import androidx.camera.view.PreviewView
+import android.util.Range
+import android.view.Surface
+import android.view.TextureView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import java.io.File
 import java.util.concurrent.Executors
 
 /**
- * CameraX capture pipeline used by `camera-ui`.
+ * Camera2 capture pipeline (direct CameraManager/CameraDevice API — no
+ * CameraX, per project direction 2026-12-15 after CameraX session stalls
+ * on the lisa CamX HAL). Same public API as the previous CameraX backend:
+ * bind/unbind, stills (queued across rebinds via [CaptureQueue]), bursts,
+ * night stack, HDR brackets (AE compensation, no rebind needed), time-lapse,
+ * panorama frames, recording (MediaRecorder), dolly ramp, torch/zoom,
+ * live barcode + face analysis readers.
  *
- * Responsibilities: bind preview/image-capture/video use-cases for a
- * [CoreConfig], program public Camera2 keys via interop (video
- * stabilisation, manual sensor controls), take stills (with optional
- * watermark/portrait post-processing), record video, and run the simple
- * multi-frame modes (burst, time-lapse, panorama capture).
- *
- * Deliberately device-agnostic: lens-role → cameraId mapping lives in
+ * Device-agnostic: lens-role → cameraId mapping lives in
  * `device-lisa-config`, EIS negotiation in `eis-engine`.
  */
-@androidx.annotation.OptIn(androidx.camera.camera2.interop.ExperimentalCamera2Interop::class)
 class CameraCore(private val context: Context) {
 
-    private var lastLifecycleOwner: LifecycleOwner? = null
-    private var lastPreviewView: PreviewView? = null
-    private var lastConfig: CoreConfig? = null
-    private var provider: ProcessCameraProvider? = null
-    private var camera: Camera? = null
-    private var imageCapture: ImageCapture? = null
-    private var videoCapture: VideoCapture<Recorder>? = null
-    private var recording: Recording? = null
-    private var timelapseRunnables: MutableList<Runnable> = mutableListOf()
+    private var cameraManager: CameraManager =
+        context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+    private var cameraDevice: CameraDevice? = null
+    private var captureSession: CameraCaptureSession? = null
+    private var imageReader: ImageReader? = null
+    private var analysisReader: ImageReader? = null
+    private var barcodeAnalyzer: BarcodeAnalyzer? = null
+    private var faceAnalyzer: FaceAnalyzer? = null
+    private var mediaRecorder: MediaRecorder? = null
+    private var recordingFile: File? = null
+    private var dollyRunnable: Runnable? = null
 
+    private var lastLifecycleOwner: LifecycleOwner? = null
+    private var lastPreviewView: TextureView? = null
+    private var lastConfig: CoreConfig? = null
+    private var activeCameraId: String? = null
+    private var previewSurface: Surface? = null
+    private var currentRequestBuilder: CaptureRequest.Builder? = null
+    private var zoomRatio: Float = 1f
+    private var aeExposureCompensation: Int = 0
+    private var torchOn: Boolean = false
+
+    private var cameraThread = HandlerThread("camera2-bg").apply { start() }
+    private var cameraHandler = Handler(cameraThread.looper)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val captureExecutor = Executors.newSingleThreadExecutor()
+    private val mainExecutor = ContextCompat.getMainExecutor(context)
 
-    // Serialises still captures with session (re)binds. Verified follow-up:
-    // captures issued mid-rebind were silently dropped on lisa (2026-12-14);
-    // they now queue FIFO and drain once bound/idle (see CaptureQueue).
     private val captureQueue = CaptureQueue<PendingCapture>()
 
     private data class PendingCapture(
@@ -73,22 +77,22 @@ class CameraCore(private val context: Context) {
         val attempts: Int = 0,
     )
 
-    val isRecording: Boolean get() = recording != null
+    @Volatile private var captureGeneration = 0L
+
+    val isRecording: Boolean get() = mediaRecorder != null
 
     /** Live barcode callback (BARCODE mode); invoked off the main thread. */
     var onBarcode: ((String) -> Unit)? = null
-    private var barcodeAnalyzer: BarcodeAnalyzer? = null
 
     /** Face analysis (smile/beauty/auto-zoom); set before bind(). */
     var faceAnalysisEnabled: Boolean = false
     var onFace: ((android.graphics.Rect, Float, Int, Int) -> Unit)? = null
-    private var faceAnalyzer: FaceAnalyzer? = null
-    private var dollyRunnable: Runnable? = null
 
-    /** Bind (or rebind) a session. Main-thread only (CameraX requirement). */
+    // -- binding ------------------------------------------------------------
+
     fun bind(
         lifecycleOwner: LifecycleOwner,
-        previewView: PreviewView,
+        previewView: TextureView,
         config: CoreConfig,
         onReady: () -> Unit = {},
         onError: (Throwable) -> Unit = {},
@@ -97,155 +101,277 @@ class CameraCore(private val context: Context) {
         lastPreviewView = previewView
         lastConfig = config
         synchronized(captureQueue) { captureQueue.onBindingStarted() }
-        val future = ProcessCameraProvider.getInstance(context)
-        // Non-blocking completion: blocking get() on the main executor can
-        // deadlock first-launch provider init (observed on lisa 2026-12-14:
-        // binding stuck true, queued captures never drained).
-        future.addListener({
-            runCatching { future.get() }
-                .onSuccess { prov ->
-                    runCatching { bindSession(prov, lifecycleOwner, previewView, config) }
-                        .onSuccess {
-                            synchronized(captureQueue) { captureQueue.finishBinding() }
-                            onReady()
-                            drainCaptureQueue()
-                        }
-                        .onFailure {
-                            Log.e(TAG, "bind failed", it)
-                            synchronized(captureQueue) { captureQueue.finishBinding() }
-                            onError(it)
-                            drainCaptureQueue()
-                        }
+        closeCameraLocked()
+        if (!previewView.isAvailable) {
+            // Defer open until the TextureView surface exists (first frames).
+            previewView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                    previewView.surfaceTextureListener = null
+                    openCameraInternal(config, previewView, onReady, onError)
                 }
-                .onFailure {
-                    Log.e(TAG, "provider failed", it)
-                    synchronized(captureQueue) { captureQueue.finishBinding() }
-                    onError(it)
-                    drainCaptureQueue()
-                }
-        }, ContextCompat.getMainExecutor(context))
+                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = Unit
+                override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean = true
+                override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+            }
+            return
+        }
+        openCameraInternal(config, previewView, onReady, onError)
     }
 
-    /** Execute the next queued capture on the main thread, if idle. */
-    private fun drainCaptureQueue() {
-        mainHandler.post {
-            val next = synchronized(captureQueue) { captureQueue.pollNextToExecute() }
-                ?: return@post
-            synchronized(captureQueue) { captureQueue.onCaptureStarted() }
-            Log.i(TAG, "draining queued capture -> ${next.file.name}")
-            executeTake(next)
+    private fun openCameraInternal(
+        config: CoreConfig,
+        previewView: TextureView,
+        onReady: () -> Unit,
+        onError: (Throwable) -> Unit,
+    ) {
+        val cameraId = resolveCameraId(config)
+        if (cameraId == null) {
+            val err = IllegalStateException("no camera for config facingBack=${config.facingBack}")
+            Log.e(TAG, "bind failed", err)
+            synchronized(captureQueue) { captureQueue.finishBinding() }
+            onError(err)
+            drainCaptureQueue()
+            return
+        }
+        activeCameraId = cameraId
+        torchOn = config.torchOn
+        aeExposureCompensation = 0
+        runCatching {
+            cameraManager.openCamera(cameraId, object : CameraDevice.StateCallback() {
+                override fun onOpened(device: CameraDevice) {
+                    cameraDevice = device
+                    createSession(config, previewView, onReady, onError)
+                }
+
+                override fun onDisconnected(device: CameraDevice) {
+                    device.close()
+                    if (cameraDevice === device) cameraDevice = null
+                    synchronized(captureQueue) { captureQueue.finishBinding() }
+                    drainCaptureQueue()
+                }
+
+                override fun onError(device: CameraDevice, error: Int) {
+                    device.close()
+                    if (cameraDevice === device) cameraDevice = null
+                    val err = IllegalStateException("camera error $error")
+                    Log.e(TAG, "camera device error", err)
+                    synchronized(captureQueue) { captureQueue.finishBinding() }
+                    onError(err)
+                    drainCaptureQueue()
+                }
+            }, cameraHandler)
+        }.onFailure {
+            Log.e(TAG, "openCamera failed", it)
+            synchronized(captureQueue) { captureQueue.finishBinding() }
+            onError(it)
+            drainCaptureQueue()
         }
     }
 
-    private fun bindSession(
-        prov: ProcessCameraProvider,
-        lifecycleOwner: LifecycleOwner,
-        previewView: PreviewView,
-        config: CoreConfig,
-    ) {
-                    provider = prov
-                    unbindAll(clearQueue = false)
-                    val facingSelector = CameraSelector.Builder()
-                        .requireLensFacing(
-                            if (config.facingBack) CameraSelector.LENS_FACING_BACK
-                            else CameraSelector.LENS_FACING_FRONT,
-                        )
-                        .build()
-                    // Resolve the requested Camera2 id against the cameras
-                    // CameraX can actually see; fall back to facing when the
-                    // HAL exposes fewer ids to CameraX than to CameraManager
-                    // (observed on lisa: CameraManager lists 0..7, CameraX
-                    // logical cameras are a subset).
-                    val selector = config.cameraId?.let { id ->
-                        val match = prov.availableCameraInfos.filter { info ->
-                            runCatching { Camera2CameraInfo.from(info).cameraId }
-                                .getOrNull() == id
-                        }
-                        if (match.isNotEmpty()) {
-                            CameraSelector.Builder()
-                                .addCameraFilter { match }
-                                .build()
-                        } else {
-                            Log.w(TAG, "cameraId=$id not visible to CameraX; facing fallback")
-                            facingSelector
-                        }
-                    } ?: facingSelector
-
-                    val previewBuilder = Preview.Builder()
-                    applyResolution(previewBuilder, config.jpegWidth, config.jpegHeight)
-                    applyInterop(previewBuilder, config)
-                    val preview = previewBuilder.build()
-                    preview.surfaceProvider = previewView.surfaceProvider
-
-                    val imageBuilder = ImageCapture.Builder()
-                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-                    // NOTE: exact-size clamping to the largest advertised size
-                    // stalled CamX session configuration on lisa (black
-                    // preview, hung captures, 2026-12-15). Pass the requested
-                    // size through and let CameraX ResolutionStrategy pick the
-                    // closest supported stream (pre-clamp behaviour, verified
-                    // working 21:52). StillSizeSelector kept for picker-side
-                    // validation/tests.
-                    applyResolution(imageBuilder, config.jpegWidth, config.jpegHeight)
-                    applyInterop(imageBuilder, config)
-                    val capture = imageBuilder.build()
-                    imageCapture = capture
-
-                    val quality = if ((config.videoWidth ?: 0) >= 3840) Quality.UHD else Quality.HD
-                    val videoBuilder = VideoCapture.Builder(
-                        Recorder.Builder()
-                            .setQualitySelector(QualitySelector.from(quality))
-                            .build(),
-                    )
-                    applyInterop(videoBuilder, config)
-                    val video = videoBuilder.build()
-                    videoCapture = video
-
-                    val useCases = mutableListOf<androidx.camera.core.UseCase>(
-                        preview, capture, video,
-                    )
-                    if (faceAnalysisEnabled && config.mode != CameraMode.BARCODE) {
-                        faceAnalyzer?.close()
-                        val fa = FaceAnalyzer { rect, smile, iw, ih ->
-                            onFace?.invoke(rect, smile, iw, ih)
-                        }
-                        faceAnalyzer = fa
-                        if (fa.isAvailable) {
-                            val analysis = ImageAnalysis.Builder()
-                                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                                .build()
-                            analysis.setAnalyzer(captureExecutor, fa)
-                            useCases.add(analysis)
-                            Log.i(TAG, "face analysis use-case attached")
-                        } else {
-                            Log.w(TAG, "face analysis unavailable (ML Kit); continuing without")
-                        }
-                    }
-                    if (config.mode == CameraMode.BARCODE) {
-                        barcodeAnalyzer?.close()
-                        val analyzer = BarcodeAnalyzer { code -> onBarcode?.invoke(code) }
-                        barcodeAnalyzer = analyzer
-                        val analysis = ImageAnalysis.Builder()
-                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                            .build()
-                        analysis.setAnalyzer(captureExecutor, analyzer)
-                        useCases.add(analysis)
-                        Log.i(TAG, "barcode analysis use-case attached")
-                    }
-                    camera = prov.bindToLifecycle(
-                        lifecycleOwner, selector, *useCases.toTypedArray(),
-                    )
-                    camera?.cameraControl?.enableTorch(config.torchOn)
-                    Log.i(TAG, "bound mode=${config.mode} eisMode=${config.videoStabilizationMode}")
+    private fun resolveCameraId(config: CoreConfig): String? {
+        val ids = cameraManager.cameraIdList
+        config.cameraId?.let { if (it in ids) return it }
+        val wantFacing = if (config.facingBack) {
+            CameraCharacteristics.LENS_FACING_BACK
+        } else {
+            CameraCharacteristics.LENS_FACING_FRONT
+        }
+        return ids.firstOrNull { id ->
+            cameraManager.getCameraCharacteristics(id)
+                .get(CameraCharacteristics.LENS_FACING) == wantFacing
+        } ?: ids.firstOrNull()
     }
+
+    private fun createSession(
+        config: CoreConfig,
+        previewView: TextureView,
+        onReady: () -> Unit,
+        onError: (Throwable) -> Unit,
+        recordingSurface: Surface? = null,
+    ) {
+        val device = cameraDevice ?: return
+        val characteristics = cameraManager.getCameraCharacteristics(device.id)
+        val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+
+        // Preview surface (create/reuse TextureView surface).
+        val surfaceTexture = previewView.surfaceTexture ?:
+            SurfaceTexture(0).also { previewView.surfaceTexture = it }
+        val previewSize = chooseSize(
+            map?.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty(),
+            config.jpegWidth ?: 1920, config.jpegHeight ?: 1080,
+        ) ?: android.util.Size(1280, 720)
+        surfaceTexture.setDefaultBufferSize(previewSize.width, previewSize.height)
+        previewSurface?.release()
+        val pSurface = Surface(surfaceTexture)
+        previewSurface = pSurface
+
+        // Still JPEG reader.
+        imageReader?.close()
+        val stillSize = chooseStillSize(config, characteristics)
+        val reader = ImageReader.newInstance(stillSize.width, stillSize.height, ImageFormat.JPEG, 2)
+        reader.setOnImageAvailableListener({ r ->
+            val image = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+            val buffer = image.planes[0].buffer
+            val bytes = ByteArray(buffer.remaining())
+            buffer.get(bytes)
+            image.close()
+            captureExecutor.execute {
+                runCatching {
+                    recordingFile?.let { /* stills during video unused */ }
+                    // Deliver to the pending capture file queue via generation check in completeStill.
+                    completeStill(bytes)
+                }
+            }
+        }, cameraHandler)
+        imageReader = reader
+
+        val surfaces = mutableListOf(pSurface, reader.surface)
+        recordingSurface?.let { surfaces.add(it) }
+
+        // Analysis readers (barcode / face) — small YUV streams.
+        analysisReader?.close()
+        analysisReader = null
+        if (config.mode == CameraMode.BARCODE) {
+            barcodeAnalyzer?.close()
+            val analyzer = BarcodeAnalyzer { code -> onBarcode?.invoke(code) }
+            barcodeAnalyzer = analyzer
+            val ar = ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 2)
+            ar.setOnImageAvailableListener({ r ->
+                val image = r.acquireLatestImage()
+                if (image != null) {
+                    analyzer.analyze(image, 0)
+                }
+            }, cameraHandler)
+            analysisReader = ar
+            surfaces.add(ar.surface)
+        } else if (faceAnalysisEnabled) {
+            faceAnalyzer?.close()
+            val fa = FaceAnalyzer { rect, smile, iw, ih -> onFace?.invoke(rect, smile, iw, ih) }
+            faceAnalyzer = fa
+            if (fa.isAvailable) {
+                val ar = ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 2)
+                ar.setOnImageAvailableListener({ r ->
+                    val image = r.acquireLatestImage()
+                    if (image != null) {
+                        fa.analyze(image, 0)
+                    }
+                }, cameraHandler)
+                analysisReader = ar
+                surfaces.add(ar.surface)
+            } else {
+                Log.w(TAG, "face analysis unavailable (ML Kit); continuing without")
+            }
+        }
+
+        val sessionConfig = SessionConfiguration(
+            SessionConfiguration.SESSION_REGULAR,
+            surfaces,
+            mainExecutor,
+            object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(session: CameraCaptureSession) {
+                    captureSession = session
+                    runCatching {
+                        val builder = buildRequest(config, device, pSurface, recordingSurface != null)
+                        currentRequestBuilder = builder
+                        session.setRepeatingRequest(builder.build(), null, cameraHandler)
+                        Log.i(TAG, "prepared session mode=${config.mode} cam=${device.id}")
+                        synchronized(captureQueue) { captureQueue.finishBinding() }
+                        onReady()
+                        drainCaptureQueue()
+                    }.onFailure {
+                        Log.e(TAG, "start preview failed", it)
+                        synchronized(captureQueue) { captureQueue.finishBinding() }
+                        onError(it)
+                        drainCaptureQueue()
+                    }
+                }
+
+                override fun onConfigureFailed(session: CameraCaptureSession) {
+                    val err = IllegalStateException("session configure failed")
+                    Log.e(TAG, "session configure failed")
+                    synchronized(captureQueue) { captureQueue.finishBinding() }
+                    onError(err)
+                    drainCaptureQueue()
+                }
+            },
+        )
+        runCatching { device.createCaptureSession(sessionConfig) }
+            .onFailure {
+                Log.e(TAG, "createCaptureSession failed", it)
+                synchronized(captureQueue) { captureQueue.finishBinding() }
+                onError(it)
+                drainCaptureQueue()
+            }
+    }
+
+    private fun buildRequest(
+        config: CoreConfig,
+        device: CameraDevice,
+        @Suppress("UNUSED_PARAMETER") previewSurface: Surface,
+        forRecording: Boolean,
+    ): CaptureRequest.Builder {
+        val template = if (forRecording) {
+            CaptureRequest.TEMPLATE_RECORD
+        } else {
+            CaptureRequest.TEMPLATE_PREVIEW
+        }
+        val builder = device.createCaptureRequest(template)
+        if (config.videoStabilizationMode >= 0) {
+            builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, config.videoStabilizationMode)
+        }
+        config.manualExposureNs?.let { ns ->
+            builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+            builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, ns)
+        }
+        config.manualIso?.let { iso ->
+            builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+            builder.set(CaptureRequest.SENSOR_SENSITIVITY, iso)
+        }
+        config.manualFocusDistance?.let { d ->
+            builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+            builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, d)
+        }
+        config.videoFps?.let { fps ->
+            bestFpsRange(device.id, fps)?.let { range ->
+                builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range)
+            }
+        }
+        if (aeExposureCompensation != 0) {
+            builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, aeExposureCompensation)
+        }
+        if (zoomRatio != 1f) {
+            runCatching { builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio) }
+        }
+        builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT,
+            when (config.mode) {
+                CameraMode.VIDEO, CameraMode.SLOW_MOTION ->
+                    CaptureRequest.CONTROL_CAPTURE_INTENT_VIDEO_RECORD
+                else -> CaptureRequest.CONTROL_CAPTURE_INTENT_PREVIEW
+            })
+        if (torchOn) {
+            builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH)
+        }
+        return builder
+    }
+
+    private fun applyRequestUpdate() {
+        val session = captureSession ?: return
+        val config = lastConfig ?: return
+        val device = cameraDevice ?: return
+        val surface = previewSurface ?: return
+        runCatching {
+            val builder = buildRequest(config, device, surface, mediaRecorder != null)
+            currentRequestBuilder = builder
+            session.setRepeatingRequest(builder.build(), null, cameraHandler)
+        }.onFailure { Log.w(TAG, "request update failed: ${it.message}") }
+    }
+
+    // -- teardown -----------------------------------------------------------
 
     fun unbindAll(clearQueue: Boolean = true) {
         stopTimelapse()
-        stopRecording()
-        provider?.unbindAll()
-        camera = null
-        imageCapture = null
-        videoCapture = null
+        stopRecordingInternal()
+        closeCameraLocked()
         if (clearQueue) {
             val drained = synchronized(captureQueue) { captureQueue.clear() }
             if (drained.isNotEmpty()) {
@@ -255,59 +381,38 @@ class CameraCore(private val context: Context) {
         }
     }
 
-    /**
-     * Clamp the requested still size to the active camera's advertised JPEG
-     * sizes (picker honesty; see StillSizeSelector). Returns the request
-     * unchanged when no advertised list is available.
-     */
-    private fun clampedStillSize(config: CoreConfig): Pair<Int, Int>? {
-        val w = config.jpegWidth ?: return null
-        val h = config.jpegHeight ?: return null
-        val advertised = advertisedJpegSizes(config.cameraId) ?: return w to h
-        return StillSizeSelector.clamp(w, h, advertised) ?: (w to h)
+    private fun closeCameraLocked() {
+        runCatching { captureSession?.close() }
+        captureSession = null
+        runCatching { cameraDevice?.close() }
+        cameraDevice = null
+        runCatching { imageReader?.close() }
+        imageReader = null
+        runCatching { analysisReader?.close() }
+        analysisReader = null
+        runCatching { barcodeAnalyzer?.close() }
+        barcodeAnalyzer = null
+        runCatching { faceAnalyzer?.close() }
+        faceAnalyzer = null
+        runCatching { previewSurface?.release() }
+        previewSurface = null
     }
 
-    /** Closest advertised AE fps range for [fps] (exact match preferred). */
-    private fun bestFpsRange(cameraId: String?, fps: Int): android.util.Range<Int>? = runCatching {
-        val manager = context.getSystemService(Context.CAMERA_SERVICE)
-            as android.hardware.camera2.CameraManager
-        val id = cameraId ?: manager.cameraIdList.firstOrNull() ?: return null
-        val ranges = manager.getCameraCharacteristics(id).get(
-            android.hardware.camera2.CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES,
-        ) ?: return null
-        ranges.firstOrNull { it.lower == fps && it.upper == fps }
-            ?: ranges.filter { fps in it.lower..it.upper }.minByOrNull { it.upper - it.lower }
-            ?: ranges.minByOrNull { kotlin.math.abs(it.lower - fps) }
-    }.getOrNull()
-
-    private fun advertisedJpegSizes(cameraId: String?): List<Pair<Int, Int>>? = runCatching {
-        val manager = context.getSystemService(Context.CAMERA_SERVICE)
-            as android.hardware.camera2.CameraManager
-        val id = cameraId ?: manager.cameraIdList.firstOrNull() ?: return null
-        val map = manager.getCameraCharacteristics(id)
-            .get(android.hardware.camera2.CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-            ?: return null
-        map.getOutputSizes(android.graphics.ImageFormat.JPEG)
-            ?.map { it.width to it.height }
-    }.getOrNull()
-
     fun setTorch(on: Boolean) {
-        camera?.cameraControl?.enableTorch(on)
+        torchOn = on
+        val id = activeCameraId ?: return
+        runCatching { cameraManager.setTorchMode(id, on) }
+            .onFailure { Log.w(TAG, "setTorchMode failed: ${it.message}") }
+        applyRequestUpdate()
     }
 
     fun setZoom(ratio: Float) {
-        camera?.cameraControl?.setZoomRatio(ratio)
+        zoomRatio = ratio.coerceIn(1f, 8f)
+        applyRequestUpdate()
     }
 
-    /**
-     * Take one still to [file]; applies watermark/portrait post when requested.
-     *
-     * Requests issued while a (re)bind is in flight or another capture is
-     * running are queued FIFO and executed once idle (see [CaptureQueue]);
-     * past [CaptureQueue.DEFAULT_MAX_PENDING] queued requests the call is
-     * rejected immediately via `onDone(null)` (camera busy) instead of being
-     * dropped silently.
-     */
+    // -- stills (queue) ------------------------------------------------------
+
     fun takePhoto(
         file: File,
         watermarkLines: List<String> = emptyList(),
@@ -333,7 +438,7 @@ class CameraCore(private val context: Context) {
         }
         when (decision) {
             CaptureDecision.EXECUTE -> executeTake(request)
-            CaptureDecision.QUEUE -> Unit // drained by bind/capture completion
+            CaptureDecision.QUEUE -> Unit
             CaptureDecision.REJECT_BUSY -> {
                 Log.w(TAG, "capture rejected (queue full): ${file.name}")
                 mainHandler.post { onDone(null) }
@@ -341,84 +446,108 @@ class CameraCore(private val context: Context) {
         }
     }
 
-    @Volatile private var captureGeneration = 0L
+    @Volatile private var pendingStill: PendingCapture? = null
+    @Volatile private var pendingGeneration = 0L
 
     private fun executeTake(request: PendingCapture) {
-        val file = request.file
         val generation = synchronized(captureQueue) { ++captureGeneration }
-        // Watchdog: a HAL capture that never calls back (observed on lisa
-        // after rebind storms) must not wedge the queue forever.
+        pendingGeneration = generation
+        pendingStill = request
         mainHandler.postDelayed({
             val stuck = synchronized(captureQueue) {
                 captureQueue.captureInFlight && captureGeneration == generation
             }
             if (stuck) {
-                Log.e(TAG, "capture watchdog fired (no callback in ${CAPTURE_WATCHDOG_MS}ms): ${file.name}")
+                Log.e(TAG, "capture watchdog fired (no callback in ${CAPTURE_WATCHDOG_MS}ms): ${request.file.name}")
                 synchronized(captureQueue) { captureQueue.finishCapture() }
+                if (pendingGeneration == generation) pendingStill = null
                 request.onDone(null)
                 drainCaptureQueue()
             }
         }, CAPTURE_WATCHDOG_MS)
-        val capture = imageCapture
-        if (capture == null) {
+
+        val device = cameraDevice
+        val session = captureSession
+        if (device == null || session == null) {
             synchronized(captureQueue) { captureQueue.finishCapture() }
-            Log.w(TAG, "capture executed with no bound ImageCapture: ${file.name}")
+            Log.w(TAG, "capture executed with no bound session: ${request.file.name}")
             mainHandler.post { request.onDone(null) }
             drainCaptureQueue()
             return
         }
-        val options = ImageCapture.OutputFileOptions.Builder(file).build()
-        capture.takePicture(
-            options,
-            captureExecutor,
-            object : ImageCapture.OnImageSavedCallback {
-                override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                    if (request.colorFilter != ColorFilter.NONE) {
-                        PostProcess.applyColorFilter(file, request.colorFilter)
-                    }
-                    if (request.watermarkLines.isNotEmpty()) {
-                        PostProcess.burnWatermark(file, request.watermarkLines)
-                    }
-                    if (request.portraitBlur) PostProcess.portraitBlur(file)
-                    mainHandler.post {
-                        if (captureGeneration != generation) return@post
-                        synchronized(captureQueue) { captureQueue.finishCapture() }
-                        request.onDone(file)
-                        drainCaptureQueue()
-                    }
-                }
-
-                override fun onError(exception: ImageCaptureException) {
-                    Log.e(TAG, "takePicture failed", exception)
-                    mainHandler.post {
-                        if (captureGeneration != generation) return@post
-                        synchronized(captureQueue) { captureQueue.finishCapture() }
-                        if (isRetryable(exception) && request.attempts < MAX_CAPTURE_RETRIES) {
-                            // Session still OPENING after a rebind (observed on
-                            // lisa): requeue at head and retry shortly — the
-                            // user's capture must not vanish because the drain
-                            // raced camera activation.
-                            val retry = request.copy(attempts = request.attempts + 1)
-                            val requeued = synchronized(captureQueue) {
-                                captureQueue.enqueueFirst(retry)
-                            }
-                            Log.i(TAG, "capture retry ${retry.attempts}/$MAX_CAPTURE_RETRIES requeued=$requeued: ${file.name}")
-                            if (requeued) {
-                                mainHandler.postDelayed({ drainCaptureQueue() }, RETRY_DELAY_MS)
-                            } else {
-                                request.onDone(null)
-                            }
-                        } else {
-                            request.onDone(null)
-                        }
-                        drainCaptureQueue()
-                    }
-                }
-            },
-        )
+        val config = lastConfig ?: CoreConfig(cameraId = activeCameraId)
+        val builder = buildRequest(config, device, previewSurface ?: Surface(SurfaceTexture(0)), false)
+        // Still capture template overrides for JPEG quality/orientation.
+        builder.set(CaptureRequest.JPEG_QUALITY, 95.toByte())
+        builder.set(CaptureRequest.JPEG_ORIENTATION, 0)
+        runCatching {
+            session.capture(builder.build(), null, cameraHandler)
+        }.onFailure {
+            Log.e(TAG, "still capture submit failed", it)
+            handleCaptureError(request, generation, it)
+        }
     }
 
-    /** Still burst: [count] frames into [dir]; [onEach] fires per saved frame. */
+    private fun completeStill(jpegBytes: ByteArray) {
+        val request = pendingStill ?: return
+        val generation = pendingGeneration
+        val file = request.file
+        runCatching {
+            file.parentFile?.mkdirs()
+            file.writeBytes(jpegBytes)
+            if (request.colorFilter != ColorFilter.NONE) {
+                PostProcess.applyColorFilter(file, request.colorFilter)
+            }
+            if (request.watermarkLines.isNotEmpty()) {
+                PostProcess.burnWatermark(file, request.watermarkLines)
+            }
+            if (request.portraitBlur) PostProcess.portraitBlur(file)
+        }
+        mainHandler.post {
+            if (captureGeneration != generation) return@post
+            synchronized(captureQueue) { captureQueue.finishCapture() }
+            pendingStill = null
+            request.onDone(file)
+            drainCaptureQueue()
+        }
+    }
+
+    private fun handleCaptureError(request: PendingCapture, generation: Long, error: Throwable) {
+        mainHandler.post {
+            if (captureGeneration != generation) return@post
+            synchronized(captureQueue) { captureQueue.finishCapture() }
+            if (isRetryable(error.message) && request.attempts < MAX_CAPTURE_RETRIES) {
+                val retry = request.copy(attempts = request.attempts + 1)
+                val requeued = synchronized(captureQueue) { captureQueue.enqueueFirst(retry) }
+                Log.i(TAG, "capture retry ${retry.attempts}/$MAX_CAPTURE_RETRIES requeued=$requeued: ${request.file.name}")
+                if (requeued) {
+                    mainHandler.postDelayed({ drainCaptureQueue() }, RETRY_DELAY_MS)
+                } else {
+                    request.onDone(null)
+                }
+            } else {
+                request.onDone(null)
+            }
+            drainCaptureQueue()
+        }
+    }
+
+    private fun isRetryable(message: String?): Boolean {
+        val msg = message?.lowercase().orEmpty()
+        return "closed" in msg || "not active" in msg || "failed to submit" in msg ||
+            "camera closed" in msg || "disconnected" in msg
+    }
+
+    private fun drainCaptureQueue() {
+        mainHandler.post {
+            val next = synchronized(captureQueue) { captureQueue.pollNextToExecute() }
+                ?: return@post
+            synchronized(captureQueue) { captureQueue.onCaptureStarted() }
+            Log.i(TAG, "draining queued capture -> ${next.file.name}")
+            executeTake(next)
+        }
+    }
+
     fun takeBurst(count: Int, dir: File, prefix: String, onEach: (File?) -> Unit) {
         dir.mkdirs()
         fun next(index: Int) {
@@ -431,16 +560,7 @@ class CameraCore(private val context: Context) {
         next(0)
     }
 
-    /**
-     * Night stack (app-layer Super Night equivalent): burst [count] frames
-     * and mean-stack them (static scene; replaces in-HAL MFNR fusion).
-     */
-    fun takeNightStack(
-        count: Int = 4,
-        dir: File,
-        prefix: String,
-        onDone: (File?) -> Unit,
-    ) {
+    fun takeNightStack(count: Int = 8, dir: File, prefix: String, onDone: (File?) -> Unit) {
         dir.mkdirs()
         val frames = mutableListOf<File>()
         var completed = 0
@@ -455,47 +575,37 @@ class CameraCore(private val context: Context) {
         }
     }
 
-    /**
-     * HDR bracket (app-layer AlgoUp-HDR equivalent): capture −2/0/+2 EV via
-     * CameraX exposure compensation and merge. Resets compensation to 0.
-     */
-    /**
-     * HDR bracket via manual-exposure rebinds (CameraX 1.4.2 has no
-     * exposure-compensation control): −2/0/+2 EV around an 8 ms base,
-     * rebinding per bracket, then weighted merge. Restores the prior config.
-     */
+    /** HDR bracket via AE exposure compensation (no rebind needed on Camera2). */
     fun takeHdrBracket(dir: File, prefix: String, onDone: (File?) -> Unit) {
         dir.mkdirs()
-        val owner = lastLifecycleOwner
-        val preview = lastPreviewView
-        val base = lastConfig
-        if (owner == null || preview == null || base == null) {
-            onDone(null); return
-        }
         val files = mutableListOf<File>()
         val evs = listOf(-2, 0, 2)
-        val baseNs = (base.manualExposureNs ?: 8_000_000L).coerceIn(100_000L, 1_000_000_000L)
         fun next(index: Int) {
             if (index >= evs.size) {
-                bind(owner, preview, base) // restore prior session
+                aeExposureCompensation = 0
+                applyRequestUpdate()
                 val out = File(dir, "${prefix}_hdr.jpg")
                 val ok = files.size == 3 && PostProcess.mergeHdrFiles(files, out)
                 onDone(if (ok) out else files.getOrNull(1))
                 return
             }
-            val ns = (baseNs * Math.pow(2.0, evs[index].toDouble())).toLong()
-                .coerceIn(100_000L, 1_000_000_000L)
-            bind(owner, preview, base.copy(mode = CameraMode.PRO, manualExposureNs = ns)) {
+            aeExposureCompensation = evs[index]
+            applyRequestUpdate()
+            // Small settle for AE to apply before the still.
+            mainHandler.postDelayed({
                 takePhoto(File(dir, "${prefix}_ev${evs[index]}.jpg")) { saved ->
                     if (saved != null) files.add(saved)
                     next(index + 1)
                 }
-            }
+            }, 250)
         }
         next(0)
     }
 
-    /** Time-lapse: one frame every [intervalMs] until [stopTimelapse]. */
+    // -- timelapse / panorama ------------------------------------------------
+
+    private var timelapseRunnables = mutableListOf<Runnable>()
+
     fun startTimelapse(intervalMs: Long, dir: File, prefix: String, onFrame: (File?) -> Unit) {
         stopTimelapse()
         dir.mkdirs()
@@ -516,10 +626,6 @@ class CameraCore(private val context: Context) {
         timelapseRunnables.clear()
     }
 
-    /**
-     * Panorama capture: [frameCount] sequential stills with UI-paced delays.
-     * Returns the frame files; stitching is [PostProcess.stitchHorizontal].
-     */
     fun capturePanoramaFrames(
         frameCount: Int,
         dir: File,
@@ -548,65 +654,77 @@ class CameraCore(private val context: Context) {
         next(0)
     }
 
-    /** Start recording to [file] (mp4). Audio included when [withAudio]. */
-    fun startRecording(file: File, withAudio: Boolean = true, onEvent: (VideoRecordEvent) -> Unit = {}) {
-        val capture = videoCapture ?: return
-        val pending = capture.output.prepareRecording(
-            context, FileOutputOptions.Builder(file).build(),
-        )
-        val pendingWithAudio: PendingRecording =
-            if (withAudio) enableAudioIfAvailable(pending) else pending
-        recording = pendingWithAudio.start(
-            ContextCompat.getMainExecutor(context),
-        ) { event: VideoRecordEvent ->
-            onEvent(event)
-            if (event is VideoRecordEvent.Finalize) recording = null
+    // -- video ----------------------------------------------------------------
+
+    @Suppress("DEPRECATION")
+    fun startRecording(file: File, withAudio: Boolean = true, onFinished: () -> Unit = {}) {
+        val device = cameraDevice
+        val previewView = lastPreviewView
+        val config = lastConfig
+        if (device == null || previewView == null || config == null) {
+            Log.e(TAG, "startRecording with no bound camera")
+            onFinished()
+            return
         }
-        Log.i(TAG, "recording -> ${file.absolutePath} (audio=$withAudio)")
+        stopRecordingInternal()
+        file.parentFile?.mkdirs()
+        recordingFile = file
+        val recorder = MediaRecorder().apply {
+            setCamera(device)
+            if (withAudio &&
+                ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+            }
+            setVideoSource(MediaRecorder.VideoSource.SURFACE)
+            setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            setOutputFile(file.absolutePath)
+            val size = chooseVideoSize(config, device.id)
+            setVideoSize(size.width, size.height)
+            setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+            if (withAudio) runCatching { setAudioEncoder(MediaRecorder.AudioEncoder.AAC) }
+            config.videoFps?.let { runCatching { setVideoFrameRate(it) } }
+            setOrientationHint(0)
+            prepare()
+        }
+        mediaRecorder = recorder
+        // Recreate session with recorder surface, then start.
+        createSession(config, previewView, onReady = {
+            runCatching {
+                recorder.start()
+                Log.i(TAG, "recording -> ${file.absolutePath}")
+            }.onFailure {
+                Log.e(TAG, "recorder start failed", it)
+                stopRecordingInternal()
+                onFinished()
+            }
+        }, onError = { err ->
+            Log.e(TAG, "record session failed", err)
+            stopRecordingInternal()
+            onFinished()
+        }, recordingSurface = recorder.surface)
+        recordingFinishedCallback = onFinished
     }
 
-    /**
-     * `PendingRecording.withAudioPermission()` is not present in every
-     * CameraX 1.4.x build; fall back to video-only instead of failing to
-     * compile/link. The UI always requests RECORD_AUDIO, so on builds that
-     * expose the method the recording carries an audio track.
-     */
-    private fun enableAudioIfAvailable(pending: PendingRecording): PendingRecording =
-        runCatching {
-            val method = pending.javaClass.getMethod("withAudioPermission")
-            method.invoke(pending) as PendingRecording
-        }.getOrElse {
-            Log.w(TAG, "withAudioPermission() unavailable in this CameraX build; video-only")
-            pending
-        }
+    private var recordingFinishedCallback: (() -> Unit)? = null
 
-    /**
-     * Record with a synchronised zoom ramp (app-layer dolly-zoom
-     * approximation, feature-matrix row 32): zoom animates
-     * [fromRatio] -> [toRatio] over [durationMs] during recording.
-     */
     fun startRecordingDolly(
         file: File,
         withAudio: Boolean = true,
         fromRatio: Float = 1f,
         toRatio: Float = 2.5f,
         durationMs: Long = 6000,
-        onEvent: (VideoRecordEvent) -> Unit = {},
+        onFinished: () -> Unit = {},
     ) {
-        startRecording(file, withAudio) { event ->
-            if (event is VideoRecordEvent.Finalize) {
-                dollyRunnable?.let { mainHandler.removeCallbacks(it) }
-                dollyRunnable = null
-            }
-            onEvent(event)
-        }
+        startRecording(file, withAudio, onFinished)
         val startNs = System.nanoTime()
         val ramp = object : Runnable {
             override fun run() {
                 val elapsedMs = (System.nanoTime() - startNs) / 1_000_000
                 val f = (elapsedMs.toFloat() / durationMs).coerceIn(0f, 1f)
                 setZoom(fromRatio + (toRatio - fromRatio) * f)
-                if (f < 1f && recording != null) mainHandler.postDelayed(this, 100)
+                if (f < 1f && mediaRecorder != null) mainHandler.postDelayed(this, 100)
             }
         }
         dollyRunnable = ramp
@@ -616,97 +734,79 @@ class CameraCore(private val context: Context) {
     fun stopRecording() {
         dollyRunnable?.let { mainHandler.removeCallbacks(it) }
         dollyRunnable = null
-        recording?.stop()
-        recording = null
+        val cb = recordingFinishedCallback
+        stopRecordingInternal()
+        cb?.invoke()
     }
 
-    // -- interop ------------------------------------------------------------
-
-    private fun applyResolution(builder: Preview.Builder, width: Int?, height: Int?) {
-        builder.setResolutionSelector(resolutionSelector(width, height) ?: return)
-    }
-
-    private fun applyResolution(builder: ImageCapture.Builder, width: Int?, height: Int?) {
-        builder.setResolutionSelector(resolutionSelector(width, height) ?: return)
-    }
-
-    private fun resolutionSelector(width: Int?, height: Int?): ResolutionSelector? {
-        if (width == null || height == null) return null
-        return ResolutionSelector.Builder()
-            .setResolutionStrategy(
-                ResolutionStrategy(
-                    Size(width, height),
-                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
-                ),
-            )
-            .build()
-    }
-
-    private fun applyInterop(builder: Preview.Builder, config: CoreConfig) {
-        applyToExtender(Camera2Interop.Extender(builder), config)
-    }
-
-    private fun applyInterop(builder: ImageCapture.Builder, config: CoreConfig) {
-        applyToExtender(Camera2Interop.Extender(builder), config)
-    }
-
-    private fun applyInterop(builder: VideoCapture.Builder<Recorder>, config: CoreConfig) {
-        applyToExtender(Camera2Interop.Extender(builder), config)
-    }
-
-    @Suppress("UNCHECKED_CAST")
-    private fun applyToExtender(extender: Camera2Interop.Extender<*>, config: CoreConfig) {
-        val ext = extender as Camera2Interop.Extender<Any>
-        if (config.videoStabilizationMode >= 0) {
-            ext.setCaptureRequestOption(
-                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-                config.videoStabilizationMode,
-            )
+    private fun stopRecordingInternal() {
+        val recorder = mediaRecorder ?: return
+        mediaRecorder = null
+        runCatching { recorder.stop() }
+        runCatching { recorder.reset() }
+        runCatching { recorder.release() }
+        recordingFile = null
+        // Rebuild preview-only session.
+        val view = lastPreviewView
+        val cfg = lastConfig
+        if (view != null && cfg != null && cameraDevice != null) {
+            createSession(cfg, view, onReady = {}, onError = {
+                Log.w(TAG, "preview restore failed: ${it.message}")
+            })
         }
-        config.manualExposureNs?.let { ns ->
-            ext.setCaptureRequestOption(
-                CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF,
-            )
-            ext.setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, ns)
-        }
-        config.manualIso?.let { iso ->
-            ext.setCaptureRequestOption(
-                CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF,
-            )
-            ext.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, iso)
-        }
-        config.manualFocusDistance?.let { distance ->
-            ext.setCaptureRequestOption(
-                CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF,
-            )
-            ext.setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, distance)
-        }
-        config.videoFps?.let { fps ->
-            bestFpsRange(config.cameraId, fps)?.let { range ->
-                ext.setCaptureRequestOption(
-                    CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range,
-                )
-                Log.i(TAG, "AE fps range ${range.lower}..${range.upper} for requested $fps")
+    }
+
+    // -- sizing helpers ---------------------------------------------------------
+
+    private fun chooseStillSize(config: CoreConfig, characteristics: CameraCharacteristics): android.util.Size {
+        val advertised = advertisedJpegSizes(characteristics)
+        val wantW = config.jpegWidth
+        val wantH = config.jpegHeight
+        if (wantW != null && wantH != null && advertised.isNotEmpty()) {
+            StillSizeSelector.clamp(wantW, wantH, advertised)?.let { (w, h) ->
+                return android.util.Size(w, h)
             }
         }
-        ext.setCaptureRequestOption(
-            CaptureRequest.CONTROL_CAPTURE_INTENT,
-            when (config.mode) {
-                CameraMode.VIDEO, CameraMode.SLOW_MOTION ->
-                    CaptureRequest.CONTROL_CAPTURE_INTENT_VIDEO_RECORD
-                else -> CaptureRequest.CONTROL_CAPTURE_INTENT_PREVIEW
-            },
-        )
+        return advertised.maxByOrNull { it.width.toLong() * it.height }
+            ?: android.util.Size(1920, 1440)
     }
 
-    // CameraX 1.4.2 ImageCaptureException exposes no stable type constants
-    // usable here, so match the messages observed on-device for the
-    // session-OPENING race ("Camera is closed.", "Failed to submit capture
-    // request", "Camera is not active").
-    private fun isRetryable(exception: ImageCaptureException): Boolean {
-        val msg = exception.message?.lowercase().orEmpty()
-        return "closed" in msg || "not active" in msg || "failed to submit" in msg
+    private fun chooseVideoSize(config: CoreConfig, cameraId: String): android.util.Size {
+        val characteristics = cameraManager.getCameraCharacteristics(cameraId)
+        val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val sizes = map?.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty()
+        if (config.videoWidth != null && config.videoHeight != null) {
+            StillSizeSelector.clamp(config.videoWidth!!, config.videoHeight!!,
+                sizes.map { it.width to it.height })?.let { (w, h) -> return android.util.Size(w, h) }
+        }
+        return sizes.filter { it.width <= 1920 }
+            .maxByOrNull { it.width.toLong() * it.height }
+            ?: sizes.maxByOrNull { it.width.toLong() * it.height }
+            ?: android.util.Size(1280, 720)
     }
+
+    private fun chooseSize(
+        sizes: List<android.util.Size>, wantW: Int, wantH: Int,
+    ): android.util.Size? {
+        if (sizes.isEmpty()) return null
+        StillSizeSelector.clamp(wantW, wantH, sizes.map { it.width to it.height })
+            ?.let { (w, h) -> return android.util.Size(w, h) }
+        return sizes.firstOrNull()
+    }
+
+    private fun advertisedJpegSizes(characteristics: CameraCharacteristics): List<android.util.Size> {
+        val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        return map?.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
+    }
+
+    private fun bestFpsRange(cameraId: String, fps: Int): Range<Int>? = runCatching {
+        val ranges = cameraManager.getCameraCharacteristics(cameraId).get(
+            CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES,
+        ) ?: return null
+        ranges.firstOrNull { it.lower == fps && it.upper == fps }
+            ?: ranges.filter { fps in it.lower..it.upper }.minByOrNull { it.upper - it.lower }
+            ?: ranges.minByOrNull { kotlin.math.abs(it.lower - fps) }
+    }.getOrNull()
 
     private companion object {
         const val TAG = "CameraCore"

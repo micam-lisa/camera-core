@@ -2,22 +2,20 @@ package org.micam.lisa.core
 
 import android.annotation.SuppressLint
 import android.graphics.Rect
+import android.media.Image
 import android.util.Log
-import androidx.camera.core.ImageAnalysis
-import androidx.camera.core.ImageProxy
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
 
 /**
- * Face analysis for app-layer smile trigger (row: voice-shutter class),
- * beauty smoothing rect (row 39) and auto-zoom framing (row 30).
- * ML Kit face-detection may require Play services; initialisation failure
- * disables the feature gracefully (logged, callback never fires).
+ * Face analysis for smile trigger / beauty rect / auto-zoom framing.
+ * Camera2 YUV_420_888 reader -> ML Kit face detection. If ML Kit is
+ * unavailable (no Play services), the feature disables gracefully.
  */
 class FaceAnalyzer(
     private val onFace: (boundingBox: Rect, smilingProbability: Float, imageWidth: Int, imageHeight: Int) -> Unit,
-) : ImageAnalysis.Analyzer {
+) {
 
     private val detector = runCatching {
         FaceDetection.getClient(
@@ -32,25 +30,20 @@ class FaceAnalyzer(
     val isAvailable: Boolean get() = detector != null
 
     @SuppressLint("UnsafeOptInUsageError")
-    override fun analyze(imageProxy: ImageProxy) {
+    fun analyze(image: Image, rotationDegrees: Int) {
         val det = detector
-        val mediaImage = imageProxy.image
-        if (det == null || mediaImage == null) {
-            imageProxy.close()
+        if (det == null) {
+            image.close()
             return
         }
-        val input = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
+        val input = InputImage.fromMediaImage(image, rotationDegrees)
         det.process(input)
             .addOnSuccessListener { faces ->
                 val face = faces.firstOrNull() ?: return@addOnSuccessListener
-                onFace(
-                    face.boundingBox,
-                    face.getSmilingProbability() ?: 0f,
-                    mediaImage.width, mediaImage.height,
-                )
+                onFace(face.boundingBox, face.getSmilingProbability() ?: 0f, image.width, image.height)
             }
             .addOnFailureListener { e -> Log.w(TAG, "face scan failed: ${e.message}") }
-            .addOnCompleteListener { imageProxy.close() }
+            .addOnCompleteListener { image.close() }
     }
 
     fun close() {
