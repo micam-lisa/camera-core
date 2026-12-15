@@ -210,6 +210,23 @@ class CameraCore(private val context: Context) {
 
     private fun resolveCameraId(config: CoreConfig): String? {
         val ids = cameraManager.cameraIdList
+        // EXPERIMENT (diagnosing CamX configure failures): prefer the logical
+        // multi-camera for the facing; physical ids from CameraManager list
+        // (e.g. wide aliases 4/5/6) reject direct public sessions on lisa.
+        val wantFacing0 = if (config.facingBack) {
+            CameraCharacteristics.LENS_FACING_BACK
+        } else {
+            CameraCharacteristics.LENS_FACING_FRONT
+        }
+        ids.firstOrNull { id ->
+            val ch = cameraManager.getCameraCharacteristics(id)
+            ch.get(CameraCharacteristics.LENS_FACING) == wantFacing0 &&
+                (ch.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+                    ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA) == true)
+        }?.let { logical ->
+            android.util.Log.i(TAG, "resolving cameraId=${config.cameraId} -> logical $logical")
+            return logical
+        }
         config.cameraId?.let { if (it in ids) return it }
         val wantFacing = if (config.facingBack) {
             CameraCharacteristics.LENS_FACING_BACK
