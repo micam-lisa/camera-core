@@ -242,9 +242,8 @@ class CameraCore(private val context: Context) {
         // Preview independent of still size: asking for the max JPEG size
         // (3472x3472) as preview makes the concurrent stream combination
         // exceed CamX limits -> onConfigureFailed (observed on lisa).
-        val previewSize = chooseSize(
+        val previewSize = choosePreviewSize(
             map?.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty(),
-            1920, 1080,
         ) ?: android.util.Size(1280, 720)
         surfaceTexture.setDefaultBufferSize(previewSize.width, previewSize.height)
         previewSurface?.release()
@@ -335,7 +334,7 @@ class CameraCore(private val context: Context) {
                 }
 
                 override fun onConfigureFailed(session: CameraCaptureSession) {
-                    Log.e(TAG, "session configure failed (still=${stillSize.width}x${stillSize.height})")
+                    Log.e(TAG, "session configure failed (still=${effectiveStill.width}x${effectiveStill.height} preview=${previewSize.width}x${previewSize.height})")
                     // Fallback ladder: shrink the JPEG stream and retry once
                     // at 1920x1440, then give up. CamX public sessions reject
                     // some max-size combinations (observed on lisa).
@@ -841,6 +840,17 @@ class CameraCore(private val context: Context) {
             .maxByOrNull { it.width.toLong() * it.height }
             ?: sizes.maxByOrNull { it.width.toLong() * it.height }
             ?: android.util.Size(1280, 720)
+    }
+
+    /**
+     * Preview size: largest advertised size fitting a 1920x1440 box
+     * (never clamp UP to multi-MP sizes — oversized preview + JPEG streams
+     * make CamX reject the session, observed on lisa).
+     */
+    private fun choosePreviewSize(sizes: List<android.util.Size>): android.util.Size? {
+        if (sizes.isEmpty()) return null
+        val fitting = sizes.filter { it.width <= 1920 && it.height <= 1920 }
+        return (fitting.ifEmpty { sizes }).maxByOrNull { it.width.toLong() * it.height }
     }
 
     private fun chooseSize(
